@@ -301,3 +301,64 @@ SmallTitle「记录」
 - `gradlew :app:testDebugUnitTest` 与 `assembleDebug` 通过。
 - 实机路径（用户自测）：设 15:30-17:30 → 15:00 发一张 → 15:40 再发同一张，应仍是无后缀；16:00 连发同一张，第 2 条起才 +2。
 
+## 13. 图内次数标签（`+2` / `+3` 画进图片，2026-12-01）
+
+> **一句话**：同一个次数有两种出口 —— 附言末尾的 ` +2` 与图里的角标，**两处同时存在**（图里画不出来时只剩附言，次数不会丢）。
+
+### 13.1 配置
+
+| 键 | 类型 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `img_label_repeat_badge` | Boolean | `false` | 开：把 `+N` 画进图片本体（附言照旧带 ` +N`）；关：只有附言 |
+| `img_label_repeat_badge_pos` | String | `"br"` | 角标落点，九宫格编码 `tl/tc/tr/ml/mc/mr/bl/bc/br`；也认 `left/right/top/bottom/center` |
+
+- 两键已登记 `ALL_KEYS` / `FEATURE_PARAM_KEYS` / `SNAPSHOT_KEYS` / `DEFAULTS`；调试通道 `DebugConfigProvider` 同时给出 `img_label_repeat_badge`（1/0）与 `img_label_repeat_badge_pos` 两列，可脚本化开关与换落点。
+- 开关是**子参数**，出厂 `false`：升级不改用户已经习惯的附言形态（功能开关键默认必须为 false 的口径见 `docs/CONFIG-MEMORY.md` §1）。
+- 两个开关**互锁**：打开「次数画进图片」会自动打开「重复图片追加次数」，关掉次数会自动关掉图内角标；目标进程侧 `repeatOn` 也把角标开关算作计数条件 —— 只开角标不开次数时，照样有 `n` 可画（2026-12-01 实机反馈「开了开关图里没字」就是这条没做）。
+
+### 13.2 怎么画、怎么发
+
+1. `draftFor` 先算出 `Draft`（`label` + `n`）——**重放之前**就有次数，这是能画角标的前提；
+2. `WxPicLabelModule#badgeFor(entry, draft)`：开关关 / `label` 空 / `n < 2` 一律返回 `null`（第 1 次没有数字可画）；
+3. `ImageBadge#render` 在缓存目录写出一张带角标的副本 `<cache>/badge/badge_<hash>.jpg`（hash 含原图路径 + mtime + 长度 + 文案 + 落点，命中直接复用，不重复解码）：
+   - 字号 = 短边 ×0.055（夹在 20..260 px），圆角胶囊底 `0xB3000000` + 半透明白描边 + 白色 Bold 字；
+   - 先按 `JpegExif` 读方向（APP1 里 tag `0x0112`）把位图转正 —— 重编码会丢 EXIF，不转正的话「像素横着存」的照片会躺着发出去；
+   - 长边超过 4096 先采样解码，避免几千万像素的图直接 OOM；写 `.part` 再 rename，半截文件不会被当成缓存命中。
+4. `Badge#swap`：反射遍历条目类与父类，**只在字段值确实等于原图路径**时才改，并记下旧值 —— 不碰任何不认识方向的字段。认的四种写法：`String` 裸路径、`file://` 字符串、`file://` Uri、`java.io.File`；若字段是 `content://` Uri（微信靠媒体库取像素的那条路），先 `ImageBadge#publish` 把副本插成 `Pictures/WxPicLabelBadge/` 下的一条媒体记录再换 Uri —— 这条记录 **延迟 60 秒**才删（`unpublish`），删早了会把正在上传的图打断成裂图；
+5. 重放该张 → `waitImageSent` → `Badge#restore` 把条目字段改回去；
+6. 附言固定取 `draft.text()`：图里画了 `+2`，附言同样带 ` +2` —— 两处都留（2026-12-01 用户明确要求“附言也带上字”）。
+
+### 13.3 失败即回退（次数不丢）
+
+| 失败点 | 日志 | 结果 |
+| --- | --- | --- |
+| 解码 / 绘制 / 写盘异常（含 OOM） | `badge: render failed` | 发原图，附言照旧带 ` +N` |
+| 条目里没有任何字段指向原图 | `badge: entry not rewritable` | 同上 |
+| 相册条目取不到本地路径 | `badge: no path` | 同上 |
+| 兜底队列那条路（`armFromParams` → `flushFallback`） | — | 图片由微信自己发、模块只补文字，所以只有附言 ` +N` |
+
+次数在 `draftFor` 里就已经计过，回退只影响「画在哪」，不会少计或多计。
+
+### 13.3.1 排障：怎么知道卡在哪一步
+
+- 设置页把「日志等级」调成 **调试**，再发一批同名图：每批最多弹一次 Toast，四种结果一眼可辨 —— `图内标签：+2 已画进图片`、`取不到原图路径`、`副本没生成`、`选图条目改不动`；
+- 后两种会另打一行 `badge dump <条目类名> { 字段=值 … }`（最多 24 个非 static 字段），据此能看出微信把原图路径放在哪个字段、是 String 还是 Uri；
+- 日志等级回到 `INFO`（默认）后 Toast 与 dump 都不再出现，正式使用零噪音。
+- 走**兜底队列**（`armFromParams` → `flushFallback`）的那一批图由微信自己发，模块只补文字，图上不会有角标 —— 这是路径差异，不是失败。
+
+### 13.4 位置口径
+
+- 九格：`tl tc tr / ml mc mr / bl bc br`；边距 = 短边 ×0.035（最小 0）；盒子比画面还大时贴左上角 `(0,0)`，不会算出负坐标。
+- 认不出来的值（手改配置、旧版本回填）一律按 `br` 显示与绘制：App 页与微信进程侧用的是同一份收敛逻辑 `BadgePosition#normalize`。
+
+### 13.5 页面
+
+- 二级页「重复图片」卡里，紧跟「重复图片追加次数」多一行开关「次数画进图片」（副标题写明附言不再重复）；
+- 开关打开后原地多一行「标签位置」，右侧显示当前角名，点开 `ChoiceDialogSpec` 九选一，选完立刻落盘；关掉开关这一行不占位。
+
+### 13.6 验收（无实机，靠编译 + 单测）
+
+- `BadgePositionTest`（8 条）：默认值与 `ConfigKeys` 一致、九格唯一且合法、`normalize` 认单词并回退、`badgeText` 从第 2 次开始、九格坐标不越界、四角贴边距、超大盒子贴 `(0,0)`。
+- `JpegExifTest`（4 条）：手拼 APP1 字节，大小端方向都读得出、无 EXIF 回 1、截断不抛异常。
+- `build.cmd :app:testReleaseUnitTest` 与 `assembleDebug` 通过。
+- 实机自测（用户）：开「次数画进图片」选「右上角」→ 同名图连发三张，第 2 张起图上出现 `+2`、`+3`，附言只有文件名；关掉开关后回到「附言末尾追加」。
