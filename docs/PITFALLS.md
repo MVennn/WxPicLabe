@@ -204,3 +204,9 @@
 - **现象**：上一批还没发完又选一批图发出去，第二批的图瞬间整版涌进聊天，文件名全落在图后面 —— 又是「一大段图 + 一堆字」。
 - **根因**：发送入口拦截里，接管期间的后续批走的是 `armDeferred(params)` + `chain.proceed()`：文字排进兜底队列，图交回微信原样发。微信侧的批量发送本来就是「先把图全发出去」，于是这一批立刻整批发完，兜底队列随后每 700 ms 补一条文字。
 - **怎么避**：后续批不交回微信，排进 `queuedBatches`，当前批收工时由 `releaseBatchRefs` 串行接手，独位 `replayActive` 一直保持到队列清空。上限 `MAX_QUEUED_BATCHES = 24`，超了才退回原样发。判据：logcat 出现 `takeover: queued=N`，随后 `takeover: chaining queued batch`，且 `image#N/M` 的 M 按批从 1 重新数。
+
+## 36. 开了「次数画进图片」，图里没有 +N
+
+- **现象**：设置页开关打开了，同名图连发两张，第 2 张图上什么都没有，也没有自检 Toast；附言里同样没有 ` +2`。
+- **根因**：`draftFor` 里 `repeatOn` 只看 `IMG_LABEL_REPEAT_COUNT`，只开「次数画进图片」时计数器根本不 bump，`draft.n` 恒为 `0`，`badgeFor` 在第一道 `n < 2` 就静默返回 null。次因：相册条目经常是 `content://`（靠媒体库 id 取像素），只把本地路径字段换成本地副本对微信无效。
+- **怎么避**：派生显示类开关要自带数据源语义 —— `repeatOn = cfgBool(REPEAT_COUNT) || cfgBool(REPEAT_BADGE)`，并在设置页把两个开关互锁（开角标自动开次数、关次数自动关角标）。条目改写认全四种写法（`String` 裸路径 / `file://` 字符串 / `file Uri` / `java.io.File`），`content Uri` 走 `ImageBadge#publish` 插 `Pictures/WxPicLabelBadge/` 再换 Uri，记录延迟 60 秒 `unpublish`（立刻删会把在途上传掐成裂图）。判据：日志等级调「调试」后每批一次 Toast，文案直接指出卡在「取不到原图路径 / 副本没生成 / 选图条目改不动」哪一档，失败档另打一行 `badge dump` 转储条目字段。
