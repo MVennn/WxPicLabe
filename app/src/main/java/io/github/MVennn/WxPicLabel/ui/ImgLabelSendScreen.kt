@@ -8,13 +8,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.MVennn.WxPicLabel.R
 import io.github.MVennn.WxPicLabel.app.ModulePreferences
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
+import io.github.MVennn.WxPicLabel.feature.imglabel.BadgePosition
 import io.github.MVennn.WxPicLabel.feature.imglabel.RenameRules
 import io.github.MVennn.WxPicLabel.feature.imglabel.RepeatWindow
 import io.github.MVennn.WxPicLabel.feature.imglabel.TextFilter
@@ -61,6 +67,30 @@ internal fun ImgLabelSendScreen(
     )
     // 入口行按微信进程侧同一份解析报时段，避免「显示的和生效的不一致」
     val repeatWindow = remember(repeatWindowRaw) { RepeatWindow.parse(repeatWindowRaw) }
+
+    val badge by rememberBoolPref(
+        ConfigKeys.IMG_LABEL_REPEAT_BADGE,
+        ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE,
+    )
+    val badgePosRaw by rememberStringPref(
+        ConfigKeys.IMG_LABEL_REPEAT_BADGE_POS,
+        ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE_POS,
+    )
+    // 认不出来的值（手改配置、老版本回填）按默认角显示：与微信进程侧同一份收敛逻辑
+    val badgePos = remember(badgePosRaw) { BadgePosition.normalize(badgePosRaw) }
+    val badgePosLabels = listOf(
+        stringResource(R.string.img_label_badge_pos_tl),
+        stringResource(R.string.img_label_badge_pos_tc),
+        stringResource(R.string.img_label_badge_pos_tr),
+        stringResource(R.string.img_label_badge_pos_ml),
+        stringResource(R.string.img_label_badge_pos_mc),
+        stringResource(R.string.img_label_badge_pos_mr),
+        stringResource(R.string.img_label_badge_pos_bl),
+        stringResource(R.string.img_label_badge_pos_bc),
+        stringResource(R.string.img_label_badge_pos_br),
+    )
+    var badgePosAnchor by remember { mutableStateOf<Rect?>(null) }
+    val dialogs = LocalDialogController.current
 
     val hudToast by rememberBoolPref(
         ConfigKeys.IMG_LABEL_PROGRESS_TOAST,
@@ -139,10 +169,61 @@ internal fun ImgLabelSendScreen(
             GsSwitchPreference(
                 checked = repeat,
                 onCheckedChange = { v ->
-                    ModulePreferences.edit { putBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, v) }
+                    ModulePreferences.edit {
+                        putBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, v)
+                        // 关掉次数就一起关掉图内角标：没有次数可画，留着只会占一行
+                        if (!v) {
+                            putBoolean(ConfigKeys.IMG_LABEL_REPEAT_BADGE, false)
+                        }
+                    }
                 },
                 title = stringResource(R.string.img_label_repeat_switch),
             )
+            // 同一个次数的另一种出口：画进图里。默认关 —— 升级不改用户已经习惯的发送内容
+            GsSwitchPreference(
+                checked = badge,
+                onCheckedChange = { v ->
+                    ModulePreferences.edit {
+                        putBoolean(ConfigKeys.IMG_LABEL_REPEAT_BADGE, v)
+                        // 画次数必须得有次数：顺手把上面的「重复图片追加次数」带上
+                        if (v) {
+                            putBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, true)
+                        }
+                    }
+                },
+                title = stringResource(R.string.img_label_badge_switch),
+                summary = stringResource(R.string.img_label_badge_switch_summary),
+            )
+            // 位置只在画进图里时才有意义，关着就不占一行
+            if (badge) {
+                BasicComponent(
+                    title = stringResource(R.string.img_label_badge_pos_title),
+                    modifier = Modifier.onGloballyPositioned { badgePosAnchor = it.boundsInWindow() },
+                    summary = badgePosLabels.getOrElse(
+                        BadgePosition.VALUES.indexOf(badgePos).coerceAtLeast(0),
+                    ) { "" },
+                    // 朝下箭头：原地弹窗选值，不是进入下一级（见 DownArrowIcon）
+                    endActions = { DownArrowIcon() },
+                    onClick = {
+                        dialogs?.showChoice(
+                            ChoiceDialogSpec(
+                                items = badgePosLabels,
+                                selectedIndex = BadgePosition.VALUES.indexOf(badgePos).coerceAtLeast(0),
+                                anchor = badgePosAnchor,
+                                onSelect = { idx ->
+                                    BadgePosition.VALUES.getOrNull(idx)
+                                        ?.takeIf { it != badgePos }
+                                        ?.let { v ->
+                                            ModulePreferences.edit {
+                                                putString(ConfigKeys.IMG_LABEL_REPEAT_BADGE_POS, v)
+                                            }
+                                        }
+                                },
+                            ),
+                        )
+                    },
+                )
+            }
             BasicComponent(
                 title = stringResource(R.string.repeat_window_entry),
                 summary = if (repeatWindow.isAllDay) {

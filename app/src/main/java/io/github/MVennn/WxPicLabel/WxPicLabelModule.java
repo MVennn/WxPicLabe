@@ -11,7 +11,9 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
 import android.util.LruCache;
+import android.widget.Toast;
 
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -28,8 +30,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.MVennn.WxPicLabel.core.ConfigKeys;
+import io.github.MVennn.WxPicLabel.core.LogLevel;
 import io.github.MVennn.WxPicLabel.feature.imglabel.AlbumMemoryToggle;
+import io.github.MVennn.WxPicLabel.feature.imglabel.BadgePosition;
 import io.github.MVennn.WxPicLabel.feature.imglabel.FriendExporter;
+import io.github.MVennn.WxPicLabel.feature.imglabel.ImageBadge;
 import io.github.MVennn.WxPicLabel.feature.imglabel.RecordExporter;
 import io.github.MVennn.WxPicLabel.feature.imglabel.RenameRules;
 import io.github.MVennn.WxPicLabel.feature.imglabel.RepeatCounter;
@@ -68,6 +73,14 @@ public class WxPicLabelModule extends XposedModule {
     private static final String PROP = "debug.wxpiclabel.";
 
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    /**
+     * 图内标签的自检播报闸门：每批最多弹一次，免得逐张刷屏。
+     *
+     * <p>只在日志等级为「调试」时播报（见 {@link #reportBadge}）—— 用户手上没法看
+     * 日志文件时，一句 Toast 就能说清「画上了 / 卡在哪一步」。
+     */
+    private boolean badgeReported;
     /** 常驻轮询的后台线程：配置检查与记录回传不占主线程（发完图上滑掉帧的根因）。 */
     private volatile HandlerThread pollThread;
     private volatile Handler pollWorker;
@@ -615,6 +628,7 @@ public class WxPicLabelModule extends XposedModule {
     /** 后台线程逐张发：图 k → 等它发送成功 → 文件名 k → 下一张。 */
     private void startReplay(Object params, ReplayCtx ctx) {
         takeoverUntil = System.currentTimeMillis() + 180_000L;
+        badgeReported = false;
 
         // 时序参数每批只读一次：longProp 每次都要 Class.forName + getMethod，
         // 放在逐张循环里等于每张图白做几次反射
@@ -684,7 +698,15 @@ public class WxPicLabelModule extends XposedModule {
                 for (int k = 0; k < total; k++) {
                     Object entry = origin.get(k);
                     final int idx = k + 1;
+                    Badge badge = null;
                     try {
+                        // 文字必须在重放**之前**算：图内次数标签要靠这个 n 才知道画「+2」还是「+3」。
+                        // draftFor 走 batchTexts 缓存，同一张算过一次不会重复 bump，挪前挪后计数不变。
+                        Draft draft = preDrafts != null && preDrafts.size() == total
+                                ? preDrafts.get(k)
+                                : draftFor(entry);
+                        // 图内标签：画好副本再把条目临时指过去；画不出来只影响图，附言照旧带「 +N」
+                        badge = badgeFor(entry, draft);
                         ArrayList<Object> one = new ArrayList<>();
                         one.add(entry);
                         listField.set(params, one);
@@ -700,13 +722,16 @@ public class WxPicLabelModule extends XposedModule {
                             });
                         }
                         waitImageSent(base, idx, total, intoGap, confirmGap, confirmTimeout);
-                        Draft draft = preDrafts != null && preDrafts.size() == total
-                                ? preDrafts.get(k)
-                                : draftFor(entry);
+                        // 图已进发送队列，条目可以还原；副本留在缓存里，同一张下次还能复用
+                        if (badge != null) {
+                            badge.restore();
+                            badge = null;
+                        }
                         if (draft.label.isEmpty()) {
                             // 空串 = 文字过滤把这一张筛掉了：图照发，文字不发，也不进记录
                             log("filter: text#" + idx + " skipped by rules");
                         } else if (!sendLabel(draft.text(), idx, total)) {
+                            // 附言永远是 draft.text()：图内角标与附言「 +N」同时存在（2026-12-01 用户点名要两处都有）
                             log("takeover: text#" + idx + " not sent");
                         } else {
                             // 确认进了发送队列才记台账：没发出去的不算「第几次」
@@ -720,6 +745,10 @@ public class WxPicLabelModule extends XposedModule {
                             drainInFlight(drainMax);
                         }
                     } catch (Throwable t) {
+                        if (badge != null) {
+                            // 中途炸了也要把条目改回原图，别让后面几步指着一份缓存副本
+                            badge.restore();
+                        }
                         log("takeover: image#" + idx + " failed: " + t);
                         failed.add(entry);
                         completed = k + 1;
@@ -1899,8 +1928,12 @@ public class WxPicLabelModule extends XposedModule {
             }
             return skipped;
         }
+        // 「次数画进图片」自带计数语义：只开角标、没开重复次数时也要有 n，
+        // 否则开关打开后什么都不会发生（2026-12-01 实机反馈的坑）
         boolean repeatOn = cfgBool(ConfigKeys.IMG_LABEL_REPEAT_COUNT,
-                ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_COUNT);
+                ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_COUNT)
+                || cfgBool(ConfigKeys.IMG_LABEL_REPEAT_BADGE,
+                ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE);
         int n = 0;
         if (repeatOn && repeatWindow().contains(System.currentTimeMillis())) {
             RepeatCounter c = repeatCounter();
@@ -2073,6 +2106,17 @@ public class WxPicLabelModule extends XposedModule {
 
     /** 选图片段（qa0.i / String / Uri）→ 文件名。 */
     private String labelOfEntry(Object it) {
+        String path = pathOfEntry(it);
+        return path == null ? "unknown" : labelOf(path);
+    }
+
+    /**
+     * 选图片段（qa0.i / String / Uri）→ **原图的本地路径**（不是文件名）。
+     *
+     * <p>取法与 [labelOfEntry] 原来那段完全一致，只是把「路径」这一层露出来：
+     * 图内次数标签要拿它去解码、画副本。取不到回 {@code null}。
+     */
+    private String pathOfEntry(Object it) {
         String path = null;
         try {
             if (it instanceof String) {
@@ -2091,9 +2135,263 @@ public class WxPicLabelModule extends XposedModule {
                 }
             }
         } catch (Throwable t) {
-            log("labelOfEntry failed: " + t);
+            log("pathOfEntry failed: " + t);
         }
-        return path == null ? "unknown" : labelOf(path);
+        return path;
+    }
+
+    /**
+     * 图内次数标签：把「+N」画进副本，并临时把选图条目里指向原图的字段改到副本上。
+     *
+     * <p>为什么改条目、不改原文件：原图是用户相册里的内容，模块不该动它。副本落在微信
+     * 自己的缓存目录（同一进程可读），发送时让条目指过去，发完 [Badge#restore()] 还原 ——
+     * 微信之后再拿这个条目（重新预览、转发）看到的仍是原图。
+     *
+     * <p>三档降级都回 {@code null}，调用方照旧发「附言 +N」：
+     * 开关关着 / 这一张还没到第 2 次 / 副本画不出来或条目改不动。
+     */
+    private Badge badgeFor(Object entry, Draft draft) {
+        if (entry == null || draft == null || draft.n < 2 || draft.label.isEmpty()) {
+            return null;
+        }
+        if (!cfgBool(ConfigKeys.IMG_LABEL_REPEAT_BADGE, ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE)) {
+            return null;
+        }
+        String path = pathOfEntry(entry);
+        if (path == null || path.isEmpty()) {
+            log("badge: no source path on " + className(entry) + ", keep text");
+            reportBadge("图内标签没画上：取不到原图路径");
+            logBadgeDump(entry);
+            return null;
+        }
+        File copy = null;
+        try {
+            copy = ImageBadge.render(appContext(), path, BadgePosition.badgeText(draft.n),
+                    cfgStr(ConfigKeys.IMG_LABEL_REPEAT_BADGE_POS,
+                            ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE_POS));
+        } catch (Throwable t) {
+            log("badge: render failed: " + t);
+        }
+        if (copy == null) {
+            log("badge: no copy for " + path + ", keep text");
+            reportBadge("图内标签没画上：副本没生成（解码或写盘失败）");
+            return null;
+        }
+        Badge badge = Badge.swap(entry, path, copy, WxPicLabelModule::resolveContentUri);
+        if (badge == null) {
+            log("badge: " + className(entry) + " not rewritable, keep text");
+            reportBadge("图内标签没画上：选图条目改不动");
+            logBadgeDump(entry);
+            return null;
+        }
+        log("badge: +" + draft.n + " -> " + copy.getName()
+                + " fields=" + badge.fields.size()
+                + (badge.published != null ? " media=yes" : " media=no"));
+        reportBadge("图内标签：+" + draft.n + " 已画进图片");
+        return badge;
+    }
+
+    /** 把 {@code content://} 解成本地路径；解不出回 {@code null}。 */
+    private interface PathResolver {
+        String pathOf(Uri uri);
+    }
+
+    /**
+     * 图内标签的自检播报：**每批一次**，只在日志等级为「调试」时弹 Toast。
+     *
+     * <p>为什么要有它：这个功能成不成，取决于微信内部那个选图条目认不认改写 ——
+     * 用户手上没有日志文件，一句「+2 已画进图片 / 条目改不动」就能定方向。
+     * 正式使用时日志等级是 INFO，什么都不会弹。
+     */
+    private void reportBadge(String text) {
+        if (badgeReported || !debugLogOn()) {
+            return;
+        }
+        badgeReported = true;
+        log("badge report: " + text);
+        try {
+            main.post(() -> {
+                try {
+                    Toast.makeText(appContext(), text, Toast.LENGTH_SHORT).show();
+                } catch (Throwable ignored) {
+                    // 弹不出来不影响发送
+                }
+            });
+        } catch (Throwable ignored) {
+            // 同上
+        }
+    }
+
+    /** 日志等级是不是「调试」或更高（{@code LogLevel.DEBUG = 3}）。 */
+    private boolean debugLogOn() {
+        try {
+            return cfgPrefs().getInt(ConfigKeys.LOG_LEVEL, ConfigKeys.DEFAULT_LOG_LEVEL)
+                    >= LogLevel.DEBUG;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * 图内标签排障：把选图条目里「看得见的值」打一行日志（最多 24 个字段，值截断）。
+     *
+     * <p>只在改写失败那一档打 —— 下一次就能看出微信把原图路径到底放在哪个字段：
+     * 是 String、是 {@code file://} 还是 {@code content://}，据此改 {@link Badge#swap}。
+     */
+    private void logBadgeDump(Object entry) {
+        if (entry == null) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder("badge dump ").append(className(entry)).append(" {");
+        int n = 0;
+        for (Class<?> cls = entry.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            for (Field fd : cls.getDeclaredFields()) {
+                if (n >= 24) {
+                    break;
+                }
+                if (Modifier.isStatic(fd.getModifiers())) {
+                    continue;
+                }
+                try {
+                    fd.setAccessible(true);
+                    Object v = fd.get(entry);
+                    if (v == null) {
+                        continue;
+                    }
+                    String s = v instanceof Uri ? "Uri(" + v + ")" : String.valueOf(v);
+                    if (s.length() > 96) {
+                        s = s.substring(0, 96) + "…";
+                    }
+                    sb.append(' ').append(fd.getName()).append('=').append(s);
+                    n++;
+                } catch (Throwable ignored) {
+                    // 读不到的字段跳过
+                }
+            }
+            if (n >= 24) {
+                break;
+            }
+        }
+        sb.append(" }");
+        log(sb.toString());
+    }
+
+    /**
+     * 一次「把选图条目指向副本」的改写记录，发完按原值还原。
+     *
+     * <p>只改**值等于原图路径**的字段（String 直接比，Uri 比 file 路径）—— 条目里还有
+     * 缩略图、消息 id、宽高等字段，乱改会把别的环节弄坏。一个字段都改不动就回 null ——
+     * 那张图按原样发，只是图上没有角标，附言里的「 +N」照旧。
+     */
+    private static final class Badge {
+
+        private final Object entry;
+        private final List<Field> fields = new ArrayList<>();
+        private final List<Object> olds = new ArrayList<>();
+        /** 换给条目的媒体库记录：发完要删掉，别在相册里留一条角标副本。 */
+        private Uri published;
+
+        private Badge(Object entry) {
+            this.entry = entry;
+        }
+
+        static Badge swap(Object entry, String srcPath, File copy, PathResolver resolver) {
+            if (entry == null || srcPath == null || copy == null) {
+                return null;
+            }
+            Badge badge = new Badge(entry);
+            Uri copyUri = Uri.fromFile(copy);
+            for (Class<?> cls = entry.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+                for (Field fd : cls.getDeclaredFields()) {
+                    try {
+                        if (Modifier.isStatic(fd.getModifiers())) {
+                            continue;
+                        }
+                        fd.setAccessible(true);
+                        Object old = fd.get(entry);
+                        Object next = null;
+                        if (old instanceof String && samePath((String) old, srcPath)) {
+                            next = copy.getAbsolutePath();
+                        } else if (old instanceof Uri) {
+                            Uri u = (Uri) old;
+                            String scheme = u.getScheme();
+                            if ("file".equals(scheme) && samePath(u.getPath(), srcPath)) {
+                                next = copyUri;
+                            } else if ("content".equals(scheme) && resolver != null
+                                    && samePath(resolver.pathOf(u), srcPath)) {
+                                // 条目靠 content Uri 取像素：先把副本插进媒体库，再把 Uri 换过去
+                                if (badge.published == null) {
+                                    badge.published = ImageBadge.publish(appContext(), copy);
+                                }
+                                next = badge.published;
+                            }
+                        } else if (old instanceof File
+                                && samePath(((File) old).getAbsolutePath(), srcPath)) {
+                            next = copy;
+                        }
+                        if (next == null) {
+                            continue;
+                        }
+                        fd.set(entry, next);
+                        badge.fields.add(fd);
+                        badge.olds.add(old);
+                    } catch (Throwable ignored) {
+                        // 这个字段改不动就试下一个；全都改不动时 swap 回 null
+                    }
+                }
+            }
+            return badge.fields.isEmpty() ? null : badge;
+        }
+
+        /** 还原所有被改的字段；重复调用无副作用。 */
+        void restore() {
+            for (int i = 0; i < fields.size(); i++) {
+                try {
+                    fields.get(i).set(entry, olds.get(i));
+                } catch (Throwable ignored) {
+                    // 还原失败只会让条目继续指向缓存副本，图本身仍打得开
+                }
+            }
+            fields.clear();
+            olds.clear();
+            if (published != null) {
+                // 延迟 60 秒再删：微信可能刚把 Uri 记进消息对象、字节还没读完，
+                // 立刻删记录会把正在上传的那张图打断（发出去是一张裂图）
+                final Uri temp = published;
+                published = null;
+                try {
+                    new Handler(Looper.getMainLooper())
+                            .postDelayed(() -> ImageBadge.unpublish(appContext(), temp), 60_000L);
+                } catch (Throwable ignored) {
+                    ImageBadge.unpublish(appContext(), temp);
+                }
+            }
+        }
+    }
+
+    /** 两种写法不同的路径是不是同一个文件（/sdcard 与 /storage/emulated/0 这类）。 */
+    private static boolean samePath(String a, String b) {
+        String x = stripFileScheme(a);
+        String y = stripFileScheme(b);
+        if (x == null || y == null) {
+            return false;
+        }
+        if (x.equals(y)) {
+            return true;
+        }
+        try {
+            return new File(x).getCanonicalPath().equals(new File(y).getCanonicalPath());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 去掉 {@code file://} 前缀：同一个文件在条目里有「裸路径」和「file:// 地址」两种写法。 */
+    private static String stripFileScheme(String path) {
+        if (path == null) {
+            return null;
+        }
+        return path.startsWith("file://") ? path.substring("file://".length()) : path;
     }
 
     private static boolean isImage(Object msg) {

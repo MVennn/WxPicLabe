@@ -70,6 +70,30 @@ object ConfigKeys {
     const val IMG_LABEL_REPEAT_WINDOW = "img_label_repeat_window"
 
     /**
+     * 「重复图片追加次数」的**图内形态**：开了就把「+2」「+3」画进图片本体，
+     * 而不只是写在附言文字里。
+     *
+     * 与 [IMG_LABEL_REPEAT_COUNT] 是同一个次数的**两种出口**，不是叠加关系：
+     * 图里已经写了一遍，附言就不再追加 —— 同一个数字发两遍只显得啰嗦。
+     * 画不出来时（解码失败 / 内存不够 / 选图条目改不动）**这一张**自动退回附言的
+     * 「 +N」，次数不丢，也不会让整批发不出去。
+     *
+     * 画在哪个角由 [IMG_LABEL_REPEAT_BADGE_POS] 决定，绘制见
+     * [io.github.MVennn.WxPicLabel.feature.imglabel.ImageBadge]。
+     */
+    const val IMG_LABEL_REPEAT_BADGE = "img_label_repeat_badge"
+
+    /**
+     * 图内次数标签的落点：九宫格编码之一（`tl` / `tc` / `tr` / `ml` / `mc` / `mr` /
+     * `bl` / `bc` / `br`）。
+     *
+     * 只在 [IMG_LABEL_REPEAT_BADGE] 开着时有意义；认不出来的值一律按
+     * [DEFAULT_IMG_LABEL_REPEAT_BADGE_POS] 处理，收敛逻辑与合法值见
+     * [io.github.MVennn.WxPicLabel.feature.imglabel.BadgePosition]。
+     */
+    const val IMG_LABEL_REPEAT_BADGE_POS = "img_label_repeat_badge_pos"
+
+    /**
      * 「发送范围」：是否**只**对勾选的好友 / 群聊生效。
      *
      * 关 = 所有会话都带文件名（默认，装上就能用）；开 = 只对 [IMG_LABEL_SCOPE_IDS]
@@ -286,6 +310,15 @@ object ConfigKeys {
     /** 默认全天追加：开了重复次数就跟老版本一样，用户想收紧再去设时段 */
     const val DEFAULT_IMG_LABEL_REPEAT_WINDOW = ""
 
+    /**
+     * 图内次数标签默认**关**：已经开着重复次数的人，附言里的「 +N」就是他要的形态；
+     * 升级后悄悄改变发出去的图片内容属于「装完就改别人的东西」，不符合本仓默认值口径。
+     */
+    const val DEFAULT_IMG_LABEL_REPEAT_BADGE = false
+
+    /** 默认右下角：压在角落，最不容易挡住主体；须与 BadgePosition.DEFAULT 一致（单测盯着） */
+    const val DEFAULT_IMG_LABEL_REPEAT_BADGE_POS = "br"
+
     const val DEFAULT_IMG_LABEL_SCOPE_ONLY_SELECTED = false
 
     const val DEFAULT_IMG_LABEL_PROGRESS_TOAST = true
@@ -347,6 +380,7 @@ object ConfigKeys {
      */
     val ALL_KEYS = arrayOf(
         ENABLED, IMG_LABEL, IMG_LABEL_REPEAT_COUNT, IMG_LABEL_REPEAT_RESET, IMG_LABEL_REPEAT_WINDOW,
+        IMG_LABEL_REPEAT_BADGE, IMG_LABEL_REPEAT_BADGE_POS,
         IMG_LABEL_SCOPE_ONLY_SELECTED, IMG_LABEL_SCOPE_IDS, IMG_LABEL_SCOPE_REFRESH,
         IMG_LABEL_PROGRESS_TOAST, IMG_LABEL_KEEP_SCREEN_ON,
         IMG_LABEL_RENAME_RULES,
@@ -374,6 +408,7 @@ object ConfigKeys {
      */
     val FEATURE_PARAM_KEYS = arrayOf(
         IMG_LABEL_REPEAT_COUNT, IMG_LABEL_REPEAT_RESET, IMG_LABEL_REPEAT_WINDOW,
+        IMG_LABEL_REPEAT_BADGE, IMG_LABEL_REPEAT_BADGE_POS,
         IMG_LABEL_SCOPE_ONLY_SELECTED, IMG_LABEL_SCOPE_IDS, IMG_LABEL_SCOPE_REFRESH,
         IMG_LABEL_PROGRESS_TOAST, IMG_LABEL_KEEP_SCREEN_ON,
         IMG_LABEL_RENAME_RULES,
@@ -399,6 +434,7 @@ object ConfigKeys {
      */
     val SNAPSHOT_KEYS: Set<String> = setOf(
         ENABLED, IMG_LABEL, IMG_LABEL_REPEAT_COUNT, IMG_LABEL_REPEAT_RESET, IMG_LABEL_REPEAT_WINDOW,
+        IMG_LABEL_REPEAT_BADGE, IMG_LABEL_REPEAT_BADGE_POS,
         IMG_LABEL_SCOPE_ONLY_SELECTED, IMG_LABEL_SCOPE_IDS, IMG_LABEL_SCOPE_REFRESH,
         IMG_LABEL_PROGRESS_TOAST, IMG_LABEL_KEEP_SCREEN_ON,
         IMG_LABEL_RENAME_RULES, IMG_LABEL_RECORD_DUMP,
@@ -420,6 +456,8 @@ object ConfigKeys {
         IMG_LABEL_REPEAT_COUNT to DEFAULT_IMG_LABEL_REPEAT_COUNT,
         IMG_LABEL_REPEAT_RESET to DEFAULT_IMG_LABEL_REPEAT_RESET,
         IMG_LABEL_REPEAT_WINDOW to DEFAULT_IMG_LABEL_REPEAT_WINDOW,
+        IMG_LABEL_REPEAT_BADGE to DEFAULT_IMG_LABEL_REPEAT_BADGE,
+        IMG_LABEL_REPEAT_BADGE_POS to DEFAULT_IMG_LABEL_REPEAT_BADGE_POS,
         IMG_LABEL_SCOPE_ONLY_SELECTED to DEFAULT_IMG_LABEL_SCOPE_ONLY_SELECTED,
         IMG_LABEL_SCOPE_IDS to emptySet<String>(),
         IMG_LABEL_SCOPE_REFRESH to "",

@@ -223,6 +223,19 @@
     <string name="img_label_send_entry">Sending settings</string>
     <string name="img_label_section_repeat">Repeated images</string>
     <string name="img_label_repeat_switch">Append repeat count</string>
+    <!-- Count burned into the picture itself: another outlet for the same number -->
+    <string name="img_label_badge_switch">Burn count into picture</string>
+    <string name="img_label_badge_switch_summary">Draw “+2”/“+3” on the image; the caption no longer repeats it</string>
+    <string name="img_label_badge_pos_title">Badge position</string>
+    <string name="img_label_badge_pos_tl">Top left</string>
+    <string name="img_label_badge_pos_tc">Top center</string>
+    <string name="img_label_badge_pos_tr">Top right</string>
+    <string name="img_label_badge_pos_ml">Middle left</string>
+    <string name="img_label_badge_pos_mc">Center</string>
+    <string name="img_label_badge_pos_mr">Middle right</string>
+    <string name="img_label_badge_pos_bl">Bottom left</string>
+    <string name="img_label_badge_pos_bc">Bottom center</string>
+    <string name="img_label_badge_pos_br">Bottom right</string>
     <string name="img_label_section_record">Record</string>
     <string name="img_label_repeat_clear">Clear sending record</string>
     <string name="img_label_repeat_clear_summary">Clears the records and their +N counts</string>

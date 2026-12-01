@@ -40,6 +40,10 @@ class DebugConfigProvider : ContentProvider() {
         const val COL_IMG_LABEL_REPEAT = "img_label_repeat_count"
         const val COL_IMG_LABEL_RESET = "img_label_repeat_reset"
 
+        // 图内次数标签：脚本化验证要能一步开关 + 换落点，否则只能进设置页点
+        const val COL_IMG_LABEL_BADGE = "img_label_repeat_badge"
+        const val COL_IMG_LABEL_BADGE_POS = "img_label_repeat_badge_pos"
+
         // 只读诊断列：会话白名单与记录编辑令牌以前只能靠 raw 那一列自己肉眼切分，
         // 脚本对不上「哪个会话为什么没生效」时就只能猜。只出现在 query 里，update 不认。
         const val COL_IMG_LABEL_SCOPE_ONLY = "img_label_scope_only"
@@ -90,6 +94,7 @@ class DebugConfigProvider : ContentProvider() {
         val columns = arrayOf(
             COL_ENABLED, COL_LOG_LEVEL, COL_BACKEND, COL_RAW,
             COL_IMG_LABEL, COL_IMG_LABEL_REPEAT, COL_IMG_LABEL_RESET,
+            COL_IMG_LABEL_BADGE, COL_IMG_LABEL_BADGE_POS,
             COL_IMG_LABEL_SCOPE_ONLY, COL_IMG_LABEL_SCOPE_IDS, COL_IMG_LABEL_RECORD_EDITS,
         )
         val values = arrayOf<Any>(
@@ -100,6 +105,8 @@ class DebugConfigProvider : ContentProvider() {
             if (ModulePreferences.getBoolean(ConfigKeys.IMG_LABEL, ConfigKeys.DEFAULT_IMG_LABEL)) 1 else 0,
             if (ModulePreferences.getBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_COUNT)) 1 else 0,
             ModulePreferences.getString(ConfigKeys.IMG_LABEL_REPEAT_RESET, ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_RESET),
+            if (ModulePreferences.getBoolean(ConfigKeys.IMG_LABEL_REPEAT_BADGE, ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE)) 1 else 0,
+            ModulePreferences.getString(ConfigKeys.IMG_LABEL_REPEAT_BADGE_POS, ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_BADGE_POS),
             if (ModulePreferences.getBoolean(ConfigKeys.IMG_LABEL_SCOPE_ONLY_SELECTED, ConfigKeys.DEFAULT_IMG_LABEL_SCOPE_ONLY_SELECTED)) 1 else 0,
             ModulePreferences.getStringSet(ConfigKeys.IMG_LABEL_SCOPE_IDS, emptySet()).joinToString(","),
             ModulePreferences.getStringSet(ConfigKeys.IMG_LABEL_RECORD_EDITS, ConfigKeys.DEFAULT_IMG_LABEL_RECORD_EDITS).joinToString(","),
@@ -139,6 +146,11 @@ class DebugConfigProvider : ContentProvider() {
             intOf(COL_IMG_LABEL_REPEAT)?.let { putBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, it != 0); n++ }
             if (values.containsKey(COL_IMG_LABEL_RESET)) {
                 putString(ConfigKeys.IMG_LABEL_REPEAT_RESET, values.getAsString(COL_IMG_LABEL_RESET))
+                n++
+            }
+            intOf(COL_IMG_LABEL_BADGE)?.let { putBoolean(ConfigKeys.IMG_LABEL_REPEAT_BADGE, it != 0); n++ }
+            if (values.containsKey(COL_IMG_LABEL_BADGE_POS)) {
+                putString(ConfigKeys.IMG_LABEL_REPEAT_BADGE_POS, values.getAsString(COL_IMG_LABEL_BADGE_POS))
                 n++
             }
         }

@@ -230,6 +230,19 @@
     <string name="img_label_send_entry">发送设置</string>
     <string name="img_label_section_repeat">重复图片</string>
     <string name="img_label_repeat_switch">重复图片追加次数</string>
+    <!-- 次数画进图片本体：与「重复图片追加次数」是同一个数字的两种出口 -->
+    <string name="img_label_badge_switch">次数画进图片</string>
+    <string name="img_label_badge_switch_summary">「+2」「+3」直接压在图上，附言不再重复追加</string>
+    <string name="img_label_badge_pos_title">标签位置</string>
+    <string name="img_label_badge_pos_tl">左上角</string>
+    <string name="img_label_badge_pos_tc">上边中</string>
+    <string name="img_label_badge_pos_tr">右上角</string>
+    <string name="img_label_badge_pos_ml">左边中</string>
+    <string name="img_label_badge_pos_mc">正中间</string>
+    <string name="img_label_badge_pos_mr">右边中</string>
+    <string name="img_label_badge_pos_bl">左下角</string>
+    <string name="img_label_badge_pos_bc">下边中</string>
+    <string name="img_label_badge_pos_br">右下角</string>
     <string name="img_label_section_record">记录</string>
     <string name="img_label_repeat_clear">清空发送记录</string>
     <string name="img_label_repeat_clear_summary">记录与 +N 次数一起清零</string>
