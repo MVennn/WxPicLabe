@@ -33,7 +33,7 @@
 
 ## 几条硬规矩
 
-凭据与节点值一律占位符：语义与豁免见跨仓文档 `F:/Project/docs/PLACEHOLDERS.md`（在本仓库外）；`local.properties.example` 只写占位符，真值 `local.properties` 已被 `.gitignore` 排除。
+凭据与节点值一律占位符：语义与豁免见跨仓文档 `~/.dsh/docs/project-shared/PLACEHOLDERS.md`（在本仓库外）；`local.properties.example` 只写占位符，真值 `local.properties` 已被 `.gitignore` 排除。
 
 | 规矩 | 在哪定义 |
 | --- | --- |
