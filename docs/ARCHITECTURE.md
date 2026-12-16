@@ -10,6 +10,9 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
 ├── feature/imglabel/        # 业务实现：跑在**微信进程**里
 │   ├── UiSender.java        #   视图层发送：MMEditText → setText → 点「发送」，内部串行队列
 │   └── RepeatCounter.java   #   同名图片计数（落在微信自己的 SharedPreferences）
+├── feature/adapt/           # 运行时自动适配（纯 JDK，无 Android / Xposed 依赖，可在 JVM 单测/离线跑）
+│   ├── DexDiscovery.java    #   流式解析宿主 classes*.dex，按语义锚点 + 结构指纹定位四个发送链目标
+│   └── AdaptationCodec.java #   适配快照与失败原因的 key=value 编解码（宿主缓存 + Provider 回传）
 ├── core/                    # 两进程共用、且**不依赖宿主**的基础设施
 │   ├── ConfigKeys.kt        #   配置键与默认值的唯一来源
 │   ├── BridgeProtocol.kt    #   跨进程回传协议的 authority / path / 载荷版本（唯一来源）
@@ -19,6 +22,7 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
 │   ├── ModulePreferences.kt #   配置读写（remote preferences + 本地兜底）
 │   ├── FrameworkBridge.kt   #   与 LSPosed 框架服务（热重载 / 远程配置）的通道
 │   ├── DebugConfigProvider.kt # adb 调试通道（content query/update）
+│   ├── AdaptationStore.kt   #   读宿主最近一次回传的适配快照（设置页只读）
 │   ├── LauncherIcon.kt / LocaleHelper.kt / ConfigBackup.kt
 ├── ui/                      # Compose 设置界面（Miuix），只跑在模块自身进程
 └── util/                    # 与业务无关的工具
@@ -43,19 +47,29 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
 - 框架版本：`minApiVersion=101`、`targetApiVersion=102`。
 - 模块自身进程：`.app.WxPicApp` + `.ui.SettingsActivity`（manifest 里声明，LSPosed 从自己的进程拉起）。
 
-## 发送路径（微信 8.0.80 实测）
+## 发送路径（微信 8.0.80 / 8.0.81 实测）
 
 ```text
 相册点「发送」
-   └─ on5.f#a(qa0.k params, …, Runnable 回调)     ← 拦这里，不放行微信的批量发送
+   └─ on5.f#a / ls5.p#c(qa0.k / tb0.k params, …, Runnable 回调)  ← 拦这里，不放行微信的批量发送
         ├─ 调它自己的 Runnable，让相册界面收工（聊天页回到前台）
-        └─ 逐张重放：params 的 List 字段只留第 k 条 → 调 on5.f#a
-             → 等 xm5.y#Fj（气泡转圈消失）→ UiSender 发文件名 → 下一张
+        └─ 逐张重放：params 的 List 字段只留第 k 条 → 调发送入口
+             → 等 xm5.y#Fj / ur5.y#Sj（气泡转圈消失）→ UiSender 发文件名 → 下一张
 ```
 
-- **接管入口**：`on5.f#a`，参数里同时有 `qa0.k` 与 `Runnable` 的那个重载。
-- **重放服务**：`db0.u#Vj` 的实例由微信自己的服务定位器 `fi5.n0#c(Class)` 取出。
-- **发送成功信号**：`xm5.y#Fj(f9)`，按 `getType()==3` 判定图片。连续两张等不到就退回固定间隔。
+模块里 `WxPicLabelModule.WX_TARGETS` 是已知版本的显式对照表，未知版本由本地 DEX 搜索自动补位；每个钩子独立选第一个「类存在且方法签名匹配」的版本，升级微信时先补表：
+
+| 角色 | 微信 8.0.80（versionCode 3220） | 微信 8.0.81（versionCode 3240） |
+| --- | --- | --- |
+| 接管发送入口（静态合成方法，返回 void） | `on5.f#a`，参数含 `qa0.k` + `Runnable` | `ls5.p#c`，参数含 `tb0.k` + `Runnable`（11 参） |
+| 批次准备入口（`List` 参数对象 → 刷新缩略图） | `db0.u#Vj(qa0.k)` | `gc0.c1#vk(tb0.k)` |
+| 发送成功信号（回调） | `xm5.y#Fj(com.tencent.mm.storage.f9)` | `ur5.y#Sj(com.tencent.mm.storage.i9)`（`ur5.y#Rj` 是通知失败侧，别挂错） |
+| 服务定位器 `c(Class)` | `fi5.n0` | `dn5.n0` |
+| 选图/发送参数 DTO | `qa0.k`（字段 `a..l`，`g` 为选图 List） | `tb0.k`（在 `h/i` 插入两个字段，`a..g` 与 `g` 列表位置不变） |
+
+- **接管入口**：参数里同时有 params DTO 与 `Runnable` 的那个 `void` 重载；8.0.81 起该入口改由协程 `ls5.o` 执行，但外部仍经过 `ls5.p#c`，拦它等价于旧版拦 `on5.f#a`。
+- **重放服务**：批次入口所在类的实例由微信自己的服务定位器 `c(Class)` 取出。
+- **发送成功信号**：按 `getType()==3` 判定图片；8.0.81 的 `i9` 由 `f9` 更名，`getType` 与 `isImage` 仍在。连续两张等不到就退回固定间隔。
 - **重命名**：`feature/imglabel/RenameRules.java`，一行一条 `原名 -> 新名`（也接受 `=>` / `=` / 制表符），
   按**文件名（去扩展名）**精确匹配，命中就用右边那段文字发出去；解析在微信进程侧、每批一次。
 - **现场提示**：`feature/imglabel/UiHud.java`，主线程复用同一个系统 Toast 显示 `正在发送 3/12`，
@@ -95,14 +109,34 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
   JSON 文档（顶层带 `"v"` 载荷版本与 `"at"` 生成时间），按**字符**切成 ≤3000 字的片经 `/records` 送过去
   （Provider 只按序拼接、**不加外壳**），模块 App 的 `RecordStore` 落盘、「发送记录」页展示。每批发完也会推一份。
   `/friends` 走的是 200 条一片的另一套协议，外壳（`v` / `fetchedAt` / `friends`）由 Provider 在末片自己拼。
-- **协议常量只有一个来源**：`core/BridgeProtocol.kt` 定义 authority、三个 path 与 `SCHEMA`；
+  `/adaptation` 是自动适配快照的第三类回传：同一套分片 `insert`，正文是 `AdaptationCodec` 的 key=value 纯文本（不塞进 v/at JSON 外壳）。
+- **协议常量只有一个来源**：`core/BridgeProtocol.kt` 定义 authority、四个 path 与 `SCHEMA`；
   读侧看到 `v > SCHEMA` 时按 lenient 解析并把 `path` 标成 `unsupported`（**能读多少读多少，不整份丢弃**），
   键名不随版本改名 —— 加版本只加在载荷里，跨模块靠 TAG 区分。
 - **`/status` 是只读探针**：`schema` / `module`（版本名）/ `features` / `last_records_at` / `last_friends_at` /
   `records_chars` / `friends_count`。老版本 Provider 对任意 path 都回 `friends_json` 那三列，
   新调用方读到 `friends_json` 即判「没有 /status 能力」，不需要额外握手。复用同一套 UID 白名单（root / shell / 微信 / 本模块）。
-- **两条回传的重试口径一致**：记录与好友名单都按 `min(60s, 5s × (1+失败次数))` 退避，失败不落盘半份快照
+- **记录与好友两条回传的重试口径一致**：都按 `min(60s, 5s × (1+失败次数))` 退避，失败不落盘半份快照
   （分片 `insert` 返回 null 就整份放弃），模块 App 侧不需要点「刷新」。
+  `/adaptation` 是新增的第三种回传，本轮不做进程内退避重试：推送失败只记日志，宿主缓存仍保留快照；未知版本下次启动缓存命中或已知版本按表重报时会重推。
+
+## 自动适配（运行时 DEX 搜索）
+
+- **优先级**：内置已知版本表（按宿主 versionCode 精确命中，零扫描）→ 未知版本读宿主缓存（versionCode + lastUpdateTime + APK 总长度校验）→ 都不中时在微信主进程后台线程流式扫描 APK 的每个 `classes*.dex`（一次只读一个 dex，扫完即释放，不把 18 个全部留在内存）。
+- **锚点与硬校验**（不是按旧混淆名硬猜，也不接受只按名字相似的候选）：
+
+| 角色 | 常量锚点 | 结构/原型硬校验 |
+| --- | --- | --- |
+| 批次入口 | `legacy_image_preparation_finished` / `cannot refresh legacy sending thumbnail` | 单参、该参数为选图 DTO、返回 `ArrayList`/`List`；全 APK 候选必须唯一 |
+| 接管入口 | `MicroMsg.ImgSendLogic` | 所在类有 AppCompatActivity 字段 + 两个 HashMap 字段（字段总数 ≤8）；static void 方法参数 ≤24 且同时含批次 DTO 与 `Runnable`；旧版自身命中日志，新版 launcher 需 `new-instance`/const-class 引用命中锚点的逻辑类 |
+| 发送成功信号 | `album_media_send_succ` | 返回 void，参数 ≥2，第 0 参必须是 owner 自身、第 1 参必须是 `com.tencent.mm.storage.*` 消息类（同串的稳定 UI 回调因第 1 参不符被淘汰） |
+| 服务定位器 | `calling getService(...)` | static、单参 `Class`、返回对象类型；候选必须唯一 |
+| 参数 DTO / 消息类 | 由上述命中方法的原型反推 | 接管入口的 DTO 必须与批次入口的 DTO 相同（descriptor 全等） |
+
+- **结果可部分成功**：找到几项就装几项；缺的字段保持空串，相关钩子跳过。扫描线程把结果写入宿主 cache 文件 `wxpiclabel-adaptation.cache`（同 APK 指纹下次直接读缓存），并通过 `FriendBridgeProvider` 的 `/adaptation` 回传给设置页；未完整时主线程弹一次 Toast，用用户能懂的能力名指出暂不可用项，内部类名/DTO/原因只留日志与开发文档。
+- **设置页**：发送设置 → 版本适配（`ui/AdaptationStatusScreen.kt`，路由 `ImgLabelAdaptation`）按 `DESIGN-SYSTEM.md` §7 与 `NAMING.md` 只放短文案：分区「适配状态」卡内一个可点的「刷新状态」行 + `CardNote` 当前结果（微信版本 + 已适配/自动适配完成/未完全适配）；未完成时另有分区「未完成项」+ `CardNote` 列出用户可理解的能力（文件名随图发送 / 选图批次处理 / 发送完成确认 / 发送服务读取）。界面只留版本名与状态；来源内部枚举、`versionCode`、APK 指纹、类名/方法名、DTO 与 `problem` 不进 UI。刷新为即时动作，结果用 Toast「已刷新适配状态」。
+- **排障强制重扫**：`adb shell setprop debug.wxpiclabel.autoscan 1` 后重启微信主进程（跳过已知表与缓存）；纯 JVM 可用 `DexDiscovery.discoverFromApks` 对真实 APK 离线跑。
+- **边界**：混淆只改名/移动实现时自动定位有效；若宿主改了语义（日志锚点删除、DTO/Runnable 参数结构消失、整条发送链改成别的入口），自动搜索会返回具体缺项并回退人工补 `WX_TARGETS`，不保证永久无人维护。
 
 ## 降级策略
 
@@ -142,4 +176,4 @@ adb shell setprop debug.wxpiclabel.takeover 0
 
 - 视图层发送要求聊天界面在前台；用户在这几秒里切走会本次不发。
 - **引用条做不了**：引用消息要带被引消息的 `svrid`，而消息落库走 WCDB native、Java 层没有插入点，拿不到 msgId。
-- 类名与字段全是混淆名，微信升级后可能需要重新校准 `on5.f#a` / `db0.u#Vj` / `xm5.y#Fj` 三处。
+- 类名与字段全是混淆名。纯改名/重排升级优先由 `feature/adapt/DexDiscovery` 运行时搜索自动重挂（详见「自动适配」）；只有扫描缺项或架构变更时才需要人工按 `WxPicLabelModule.WX_TARGETS` 补映射，并在设置页「版本适配」的「未完成项」看到暂不可用的能力；内部明细查日志和「自动适配」节。

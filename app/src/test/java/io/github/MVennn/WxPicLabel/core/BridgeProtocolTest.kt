@@ -25,13 +25,15 @@ class BridgeProtocolTest {
         assertEquals("friends", BridgeProtocol.PATH_FRIENDS)
         assertEquals("records", BridgeProtocol.PATH_RECORDS)
         assertEquals("status", BridgeProtocol.PATH_STATUS)
-        // 三条 path 不能撞：撞了就是一条回传吃掉另一条的分片
+        assertEquals("adaptation", BridgeProtocol.PATH_ADAPTATION)
+        // 四条 path 不能撞：撞了就是一条回传吃掉另一条的分片
         val all = setOf(
             BridgeProtocol.PATH_FRIENDS,
             BridgeProtocol.PATH_RECORDS,
             BridgeProtocol.PATH_STATUS,
+            BridgeProtocol.PATH_ADAPTATION,
         )
-        assertEquals(3, all.size)
+        assertEquals(4, all.size)
     }
 
     @Test

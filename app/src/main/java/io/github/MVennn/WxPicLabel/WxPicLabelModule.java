@@ -1,11 +1,15 @@
 package io.github.MVennn.WxPicLabel;
 
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -13,14 +17,21 @@ import android.util.Log;
 import android.util.LruCache;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -30,7 +41,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.MVennn.WxPicLabel.core.ConfigKeys;
+import io.github.MVennn.WxPicLabel.core.BridgeProtocol;
 import io.github.MVennn.WxPicLabel.core.LogLevel;
+import io.github.MVennn.WxPicLabel.feature.adapt.AdaptationCodec;
+import io.github.MVennn.WxPicLabel.feature.adapt.DexDiscovery;
 import io.github.MVennn.WxPicLabel.feature.imglabel.AlbumMemoryToggle;
 import io.github.MVennn.WxPicLabel.feature.imglabel.BadgePosition;
 import io.github.MVennn.WxPicLabel.feature.imglabel.FriendExporter;
@@ -52,13 +66,13 @@ import io.github.libxposed.api.XposedModuleInterface;
 /**
  * 微信「发图带文件名」——相册只当选图器，发送交给本模块。
  *
- * <p>生效链路（微信 8.0.80 / versionCode 3220 实测）：
+ * <p>生效链路（微信 8.0.80 / 8.0.81 实测，混淆名对照见 {@link #WX_TARGETS}）：
  *
  * <pre>
  *  相册点「发送」
- *     └─ on5.f#a(qa0.k params, …, Runnable 回调)      ← 拦这里，不放行微信的批量发送
+ *     └─ on5.f#a / ls5.p#c(qa0.k / tb0.k params, …, Runnable 回调) ← 拦这里，不放行微信的批量发送
  *          ├─ 调它自己的 Runnable，让相册界面收工（聊天页回到前台）
- *          └─ 逐张重放：params.g 只留第 k 条 → 调 on5.f#a → 等 xm5.y#Fj（转圈消失）→ UiSender 发文件名
+ *          └─ 逐张重放：params.g 只留第 k 条 → 调入口 → 等 xm5.y#Fj / ur5.y#Sj（转圈消失）→ UiSender 发文件名
  * </pre>
  *
  * <p>兜底策略：任何一环不可用（类名漂移、重放抛异常、开关关闭）都退回微信原生行为，
@@ -71,6 +85,57 @@ public class WxPicLabelModule extends XposedModule {
     private static final String WECHAT = "com.tencent.mm";
     /** 调试属性统一前缀：debug.wxpiclabel.xxx */
     private static final String PROP = "debug.wxpiclabel.";
+
+    /**
+     * 一组微信版本的混淆符号。R8 几乎每个版本都会重编类名/方法名；升级微信后先在这里补一组，
+     * 按「类存在 + 方法名 + 参数类型」匹配，钩子各自取第一个命中的版本（允许过渡版本混用）。
+     * 8.0.81（versionCode 3240）来自 base.apk 的 dex 静态比对，见 docs/ARCHITECTURE.md 的版本对照。
+     */
+    private static final class WxTarget {
+        final int versionCode;
+        final String version;
+        final String takeoverClass;
+        final String takeoverMethod;
+        final String paramsClass;
+        final String batchClass;
+        final String batchMethod;
+        final String sentClass;
+        final String sentMethod;
+        final String messageClass;
+        final String locatorClass;
+        final String locatorMethod;
+
+        WxTarget(int versionCode, String version, String takeoverClass, String takeoverMethod, String paramsClass,
+                  String batchClass, String batchMethod, String sentClass, String sentMethod,
+                  String messageClass, String locatorClass) {
+            this(versionCode, version, takeoverClass, takeoverMethod, paramsClass, batchClass, batchMethod,
+                    sentClass, sentMethod, messageClass, locatorClass, "c");
+        }
+
+        WxTarget(int versionCode, String version, String takeoverClass, String takeoverMethod, String paramsClass,
+                  String batchClass, String batchMethod, String sentClass, String sentMethod,
+                  String messageClass, String locatorClass, String locatorMethod) {
+            this.versionCode = versionCode;
+            this.version = version;
+            this.takeoverClass = takeoverClass;
+            this.takeoverMethod = takeoverMethod;
+            this.paramsClass = paramsClass;
+            this.batchClass = batchClass;
+            this.batchMethod = batchMethod;
+            this.sentClass = sentClass;
+            this.sentMethod = sentMethod;
+            this.messageClass = messageClass;
+            this.locatorClass = locatorClass;
+            this.locatorMethod = locatorMethod == null ? "" : locatorMethod;
+        }
+    }
+
+    private static final WxTarget[] WX_TARGETS = {
+            new WxTarget(3220, "8.0.80", "on5.f", "a", "qa0.k",
+                    "db0.u", "Vj", "xm5.y", "Fj", "com.tencent.mm.storage.f9", "fi5.n0"),
+            new WxTarget(3240, "8.0.81", "ls5.p", "c", "tb0.k",
+                    "gc0.c1", "vk", "ur5.y", "Sj", "com.tencent.mm.storage.i9", "dn5.n0"),
+    };
 
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -109,6 +174,11 @@ public class WxPicLabelModule extends XposedModule {
     private final AtomicBoolean friendSyncing = new AtomicBoolean(false);
     /** 是否主进程（见 onModuleLoaded）。 */
     private volatile boolean mainProcess;
+    /** 未知宿主版本本地 DEX 搜索出的目标；已知版本表仍保留作兜底。 */
+    private volatile WxTarget autoTarget;
+    /** 自动适配只在主进程启动一次（扫描在后台线程）。 */
+    private final AtomicBoolean adaptationStarted = new AtomicBoolean(false);
+    private static final String ADAPTATION_CACHE_FILE = "wxpiclabel-adaptation.cache";
 
     private volatile ClassLoader wxLoader;
     private volatile ClassLoader realLoader;
@@ -282,6 +352,7 @@ public class WxPicLabelModule extends XposedModule {
         startInstallPoller();
         startFallbackPoller();
         startFriendProbe();
+        startAdaptation();
     }
 
     /**
@@ -293,6 +364,331 @@ public class WxPicLabelModule extends XposedModule {
     private void startFriendProbe() {
         main.postDelayed(() -> requestFriendSync("startup"), 12_000L);
     }
+
+    // ------------------------------------------------------------------ 自动适配
+
+    /** 当前版本定位目标：自动找到的排最前，内置已知版本表继续跟在后面兜底。 */
+    private WxTarget[] runtimeTargets() {
+        WxTarget auto = autoTarget;
+        if (auto == null) {
+            return WX_TARGETS;
+        }
+        WxTarget[] out = new WxTarget[WX_TARGETS.length + 1];
+        out[0] = auto;
+        System.arraycopy(WX_TARGETS, 0, out, 1, WX_TARGETS.length);
+        return out;
+    }
+
+    private static boolean filled(String... values) {
+        if (values == null) {
+            return false;
+        }
+        for (String v : values) {
+            if (v == null || v.isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * 启动适配判定：主进程后台执行，不阻塞微信冷启动。
+     *
+     * <p>已知版本走内置表；未知版本读本地缓存（versionCode + APK 更新时间/总长度校验），
+     * 不一致或没有缓存时流式扫描 APK 内全部 classes*.dex，成功/部分成功/失败都回传设置页。
+     */
+    private void startAdaptation() {
+        if (!mainProcess) {
+            return;
+        }
+        if (!adaptationStarted.compareAndSet(false, true)) {
+            return;
+        }
+        Thread t = new Thread(this::runAdaptation, "wxpiclabel-adapt");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void runAdaptation() {
+        try {
+            Context ctx = null;
+            for (int i = 0; i < 100 && ctx == null; i++) {
+                ctx = appContext();
+                if (ctx == null) {
+                    sleepQuietly(200L);
+                }
+            }
+            if (ctx == null) {
+                log("adaptation: no app context, skip");
+                return;
+            }
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(WECHAT, 0);
+            long vc = Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : (long) pi.versionCode;
+            String vn = pi.versionName == null ? String.valueOf(vc) : pi.versionName;
+            ApplicationInfo ai = pi.applicationInfo;
+            List<String> apkList = new ArrayList<>();
+            if (ai != null) {
+                if (ai.sourceDir != null && !ai.sourceDir.isEmpty()) {
+                    apkList.add(ai.sourceDir);
+                }
+                if (ai.splitSourceDirs != null) {
+                    for (String s : ai.splitSourceDirs) {
+                        if (s != null && !s.isEmpty() && !apkList.contains(s)) {
+                            apkList.add(s);
+                        }
+                    }
+                }
+            }
+            long totalLen = 0;
+            for (String path : apkList) {
+                File f = new File(path);
+                if (f.isFile()) {
+                    totalLen += f.length();
+                }
+            }
+            String stamp = pi.lastUpdateTime + ":" + totalLen;
+            String at = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+            boolean force = "1".equals(trim(prop("autoscan")));
+
+            WxTarget known = null;
+            for (WxTarget target : WX_TARGETS) {
+                if (target.versionCode == (int) vc) {
+                    known = target;
+                    break;
+                }
+            }
+            if (known != null && !force) {
+                AdaptationCodec.Snapshot snap = newSnapshot(vn, vc, stamp, at, AdaptationCodec.SOURCE_KNOWN);
+                fillFromTarget(snap.report, known);
+                log("adaptation: known target for " + vn + "/" + vc + " [" + known.version + "]");
+                publishAdaptation(ctx, snap);
+                return;
+            }
+
+            File cacheFile = new File(ctx.getCacheDir(), ADAPTATION_CACHE_FILE);
+            if (!force) {
+                AdaptationCodec.Snapshot cached = AdaptationCodec.decode(readText(cacheFile));
+                if (String.valueOf(vc).equals(cached.versionCode)
+                        && stamp.equals(cached.apkStamp)
+                        && AdaptationCodec.SOURCE_SCAN.equals(cached.source)) {
+                    cached.hostVersion = vn;
+                    cached.source = AdaptationCodec.SOURCE_CACHE;
+                    log("adaptation: cache hit for " + vn + "/" + vc + " complete=" + cached.complete()
+                            + " problem=" + cached.report.problem);
+                    applyAdaptation(ctx, cached, true);
+                    return;
+                }
+            }
+
+            log("adaptation: scanning host " + vn + "/" + vc + " apks=" + apkList.size()
+                    + " len=" + totalLen + " force=" + force);
+            DexDiscovery.Report report;
+            String src = AdaptationCodec.SOURCE_SCAN;
+            try {
+                report = DexDiscovery.discoverFromApks(apkList.toArray(new String[0]), this::log);
+            } catch (Throwable t) {
+                report = new DexDiscovery.Report();
+                report.problem = "自动扫描失败: " + t;
+                src = AdaptationCodec.SOURCE_FAILED;
+                log("adaptation: scan failed: " + t);
+            }
+            AdaptationCodec.Snapshot snap = newSnapshot(vn, vc, stamp, at, src);
+            snap.report = report;
+            log("adaptation: scan done source=" + src + " complete=" + report.complete()
+                    + " problem=" + report.problem);
+            if (AdaptationCodec.SOURCE_SCAN.equals(src)) {
+                writeText(cacheFile, AdaptationCodec.encode(snap));
+            }
+            applyAdaptation(ctx, snap, true);
+        } catch (Throwable t) {
+            log("adaptation: failed: " + t);
+        }
+    }
+
+    private static AdaptationCodec.Snapshot newSnapshot(String vn, long vc, String stamp,
+                                                           String at, String source) {
+        AdaptationCodec.Snapshot snap = new AdaptationCodec.Snapshot();
+        snap.hostVersion = vn == null ? "" : vn;
+        snap.versionCode = String.valueOf(vc);
+        snap.apkStamp = stamp == null ? "" : stamp;
+        snap.detectedAt = at == null ? "" : at;
+        snap.source = source == null ? "" : source;
+        snap.report = new DexDiscovery.Report();
+        return snap;
+    }
+
+    private static void fillFromTarget(DexDiscovery.Report r, WxTarget t) {
+        r.takeoverClass = t.takeoverClass;
+        r.takeoverMethod = t.takeoverMethod;
+        r.paramsClass = t.paramsClass;
+        r.batchClass = t.batchClass;
+        r.batchMethod = t.batchMethod;
+        r.sentClass = t.sentClass;
+        r.sentMethod = t.sentMethod;
+        r.messageClass = t.messageClass;
+        r.locatorClass = t.locatorClass;
+        r.locatorMethod = t.locatorMethod;
+        r.problem = "";
+    }
+
+    private void applyAdaptation(Context ctx, AdaptationCodec.Snapshot snap, boolean reinstall) {
+        DexDiscovery.Report r = snap.report;
+        WxTarget auto = null;
+        if (filled(r.takeoverClass, r.takeoverMethod, r.paramsClass, r.batchClass, r.batchMethod,
+                r.sentClass, r.sentMethod, r.messageClass, r.locatorClass, r.locatorMethod)) {
+            auto = new WxTarget(Integer.parseInt(snap.versionCode.isEmpty() ? "0" : snap.versionCode),
+                    snap.hostVersion + "-auto", r.takeoverClass, r.takeoverMethod, r.paramsClass,
+                    r.batchClass, r.batchMethod, r.sentClass, r.sentMethod, r.messageClass,
+                    r.locatorClass, r.locatorMethod);
+        } else if (!r.takeoverClass.isEmpty() || !r.batchClass.isEmpty() || !r.sentClass.isEmpty()) {
+            // 部分定位也保留：先装能用的钩子，其余项靠降级与报告说明；不足三项的 WxTarget 在 hook 内逐项跳过。
+            auto = new WxTarget(Integer.parseInt(snap.versionCode.isEmpty() ? "0" : snap.versionCode),
+                    snap.hostVersion + "-auto", r.takeoverClass, r.takeoverMethod, r.paramsClass,
+                    r.batchClass, r.batchMethod, r.sentClass, r.sentMethod, r.messageClass,
+                    r.locatorClass, r.locatorMethod);
+        }
+        autoTarget = auto;
+        log("adaptation: applied source=" + snap.source + " auto=" + (auto != null)
+                + " complete=" + r.complete());
+        if (reinstall && auto != null) {
+            main.post(() -> {
+                try {
+                    ClassLoader a = wxLoader;
+                    if (a != null) {
+                        installAll(a, false);
+                    }
+                    ClassLoader b = realLoader;
+                    if (b != null) {
+                        installAll(b, true);
+                    }
+                } catch (Throwable t) {
+                    log("adaptation: reinstall failed: " + t);
+                }
+            });
+        }
+        publishAdaptation(ctx, snap);
+        if (!r.complete()) {
+            final String missing = missingSummary(r);
+            log("adaptation: INCOMPLETE missing=" + missing + " detail=" + r.problem);
+            main.post(() -> {
+                try {
+                    Toast.makeText(ctx, "自动适配未完成：" + missing
+                            + "；详情见模块设置里的「版本适配」", Toast.LENGTH_LONG).show();
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    private static String missingSummary(DexDiscovery.Report r) {
+        List<String> miss = new ArrayList<>();
+        if (!filled(r.takeoverClass, r.takeoverMethod, r.paramsClass)) {
+            miss.add("文件名随图发送");
+        }
+        if (!filled(r.batchClass, r.batchMethod, r.paramsClass)) {
+            miss.add("选图批次处理");
+        }
+        if (!filled(r.sentClass, r.sentMethod, r.messageClass)) {
+            miss.add("发送完成确认");
+        }
+        if (!filled(r.locatorClass, r.locatorMethod)) {
+            miss.add("发送服务读取");
+        }
+        if (miss.isEmpty()) {
+            return "部分功能";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < miss.size(); i++) {
+            if (i > 0) {
+                sb.append("、");
+            }
+            sb.append(miss.get(i));
+        }
+        return sb.toString();
+    }
+
+    /** 把适配快照按块推给模块 App 的 FriendBridgeProvider#adaptation；与发送记录同一条桥。 */
+    private void publishAdaptation(Context ctx, AdaptationCodec.Snapshot snap) {
+        if (ctx == null || snap == null) {
+            return;
+        }
+        try {
+            String doc = AdaptationCodec.encode(snap);
+            final int chunkChars = 3000;
+            int total = Math.max(1, (doc.length() + chunkChars - 1) / chunkChars);
+            Uri uri = Uri.parse("content://" + BridgeProtocol.AUTHORITY + "/" + BridgeProtocol.PATH_ADAPTATION);
+            int from = 0;
+            for (int i = 0; i < total; i++) {
+                int to = Math.min(doc.length(), from + chunkChars);
+                if (to < doc.length() && to > from + 1
+                        && Character.isLowSurrogate(doc.charAt(to))
+                        && Character.isHighSurrogate(doc.charAt(to - 1))) {
+                    to--;
+                }
+                ContentValues v = new ContentValues();
+                v.put("chunk", doc.substring(from, to));
+                v.put("index", i);
+                v.put("total", total);
+                if (ctx.getContentResolver().insert(uri, v) == null) {
+                    log("adaptation: push rejected chunk " + i + "/" + total);
+                    return;
+                }
+                from = to;
+            }
+            log("adaptation: status pushed (" + doc.length() + " chars, " + total + " chunks)");
+        } catch (Throwable t) {
+            // Provider 被冻住/未安装时只留日志，自动适配不因回传失败而拖垮发送链
+            log("adaptation: status push failed: " + t);
+        }
+    }
+
+    private static String trim(String s) {
+        return s == null ? "" : s.trim();
+    }
+
+    private static String readText(File f) {
+        if (f == null || !f.isFile()) {
+            return "";
+        }
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "";
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void writeText(File f, String text) {
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(f, false);
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            // 缓存写失败只是下次再扫，不影响功能
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
 
     /**
      * 抓一遍联系人并回传给模块 App。
@@ -437,41 +833,46 @@ public class WxPicLabelModule extends XposedModule {
      * 这样聊天页回到前台，文字才发得出去。
      */
     private void hookTakeover(ClassLoader cl) {
-        Class<?> cls = Reflect.findClass("on5.f", cl);
-        if (cls == null) {
-            log("takeover: on5.f not found, fallback only");
-            return;
-        }
-        for (Method m : cls.getDeclaredMethods()) {
-            if (!"a".equals(m.getName())) {
+        WxTarget[] targets = runtimeTargets();
+        for (WxTarget target : targets) {
+            if (!filled(target.takeoverClass, target.takeoverMethod, target.paramsClass)) {
                 continue;
             }
-            Class<?>[] pt = m.getParameterTypes();
-            int paramsIdx = -1;
-            int callbackIdx = -1;
-            for (int i = 0; i < pt.length; i++) {
-                if ("qa0.k".equals(pt[i].getName())) {
-                    paramsIdx = i;
+            Class<?> cls = Reflect.findClass(target.takeoverClass, cl);
+            if (cls == null) {
+                continue;
+            }
+            for (Method m : cls.getDeclaredMethods()) {
+                if (!target.takeoverMethod.equals(m.getName())) {
+                    continue;
                 }
-                if (Runnable.class.isAssignableFrom(pt[i])) {
-                    callbackIdx = i;
+                Class<?>[] pt = m.getParameterTypes();
+                int paramsIdx = -1;
+                int callbackIdx = -1;
+                for (int i = 0; i < pt.length; i++) {
+                    if (target.paramsClass.equals(pt[i].getName())) {
+                        paramsIdx = i;
+                    }
+                    if (Runnable.class.isAssignableFrom(pt[i])) {
+                        callbackIdx = i;
+                    }
                 }
-            }
-            if (paramsIdx < 0 || callbackIdx < 0) {
-                continue;
-            }
-            // 接管靠「拦截里 return null」吃掉这一批：只认返回 void 的重载。
-            // 万一某个微信版本的 a() 返回 boolean/int，返回 null 会让宿主当场拆箱崩掉
-            // —— 那等于把一次优化做成微信闪退。返回类型不对就只走兜底队列。
-            if (m.getReturnType() != void.class) {
-                log("takeover: skip non-void a/" + pt.length + " returns "
-                        + m.getReturnType().getName());
-                continue;
-            }
+                if (paramsIdx < 0 || callbackIdx < 0) {
+                    continue;
+                }
+                // 接管靠「拦截里 return null」吃掉这一批：只认返回 void 的重载。
+                // 万一某个微信版本的入口返回 boolean/int，返回 null 会让宿主当场拆箱崩掉
+                // —— 那等于把一次优化做成微信闪退。返回类型不对就只走兜底队列。
+                if (m.getReturnType() != void.class) {
+                    log("takeover: skip non-void " + target.takeoverClass + "#"
+                            + target.takeoverMethod + "/" + pt.length + " returns "
+                            + m.getReturnType().getName());
+                    continue;
+                }
             final int pi = paramsIdx;
             final int ci = callbackIdx;
-            final String hookKey = "on5.f#a/" + pt.length + "@"
-                    + System.identityHashCode(cls.getClassLoader());
+            final String hookKey = "takeover:" + target.takeoverClass + "#" + m.getName() + "/"
+                    + pt.length + "@" + System.identityHashCode(cls.getClassLoader());
             if (isHooked(hookKey)) {
                 return;
             }
@@ -568,57 +969,84 @@ public class WxPicLabelModule extends XposedModule {
                 // 挂成功才记账：改前是先记账再挂，一次 hook 失败就把该 loader 永久放弃，
                 // 后面的 installAll 轮次再也不会补挂（表现为「接管能力时有时没有」）
                 markHooked(hookKey);
-                log("hooked takeover entry: on5.f#a/" + pt.length);
+                log("hooked takeover entry: " + target.takeoverClass + "#" + target.takeoverMethod
+                        + "/" + pt.length + " [" + target.version + "]");
                 return;
             } catch (Throwable t) {
                 log("hook takeover failed: " + t);
             }
+            }
         }
+        log("takeover: no matching entry in " + targets.length
+                + " target profiles, fallback only");
     }
 
-    /** 备好逐张重放需要的东西：入口参数里的选图列表 + db0.u#Vj 的服务实例。 */
+    /** 备好逐张重放需要的东西：入口参数里的选图列表 + 批次服务的实例。 */
     private boolean ensureReplayReady() {
         if (vjMethod == null) {
             ClassLoader cl = loader();
-            Class<?> u = Reflect.findClass("db0.u", cl);
-            if (u == null) {
-                log("takeover: db0.u not found");
-                return false;
-            }
-            for (Method m : u.getDeclaredMethods()) {
-                if ("Vj".equals(m.getName()) && m.getParameterCount() == 1) {
-                    m.setAccessible(true);
-                    vjMethod = m;
+            WxTarget[] targets = runtimeTargets();
+            for (WxTarget target : targets) {
+                if (!filled(target.batchClass, target.batchMethod, target.paramsClass)) {
+                    continue;
+                }
+                Class<?> u = Reflect.findClass(target.batchClass, cl);
+                if (u == null) {
+                    continue;
+                }
+                for (Method m : u.getDeclaredMethods()) {
+                    if (target.batchMethod.equals(m.getName()) && m.getParameterCount() == 1
+                            && target.paramsClass.equals(m.getParameterTypes()[0].getName())) {
+                        m.setAccessible(true);
+                        vjMethod = m;
+                        break;
+                    }
+                }
+                if (vjMethod != null) {
+                    log("takeover: batch service " + target.batchClass + "#" + target.batchMethod
+                            + " [" + target.version + "]");
+                    vjService = locateService(u);
                     break;
                 }
             }
             if (vjMethod == null) {
-                log("takeover: db0.u#Vj not found");
+                log("takeover: batch entry not found in " + runtimeTargets().length + " target profiles");
                 return false;
             }
-            vjService = locateService(u);
+        }
+        if (vjService == null && vjMethod != null) {
+            // 首次定位失败（例如 Application 还没装好）时下一批重试，不永久判死
+            vjService = locateService(vjMethod.getDeclaringClass());
         }
         if (vjService == null) {
-            log("takeover: db0.u service not resolved");
+            log("takeover: batch service not resolved");
             return false;
         }
         return true;
     }
 
-    /** 微信自己的服务定位器 {@code fi5.n0#c(Class)}。 */
+    /** 微信自己的服务定位器：8.0.80 是 {@code fi5.n0#c(Class)}，8.0.81 是 {@code dn5.n0#c(Class)}。 */
     private Object locateService(Class<?> key) {
-        Class<?> n0 = Reflect.findClass("fi5.n0", loader());
-        if (n0 == null) {
-            return null;
-        }
-        for (Method m : n0.getDeclaredMethods()) {
-            if ("c".equals(m.getName()) && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0] == Class.class) {
-                try {
-                    m.setAccessible(true);
-                    return m.invoke(null, key);
-                } catch (Throwable t) {
-                    log("locateService failed: " + t);
+        for (WxTarget target : runtimeTargets()) {
+            if (!filled(target.locatorClass, target.locatorMethod)) {
+                continue;
+            }
+            Class<?> n0 = Reflect.findClass(target.locatorClass, loader());
+            if (n0 == null) {
+                continue;
+            }
+            for (Method m : n0.getDeclaredMethods()) {
+                if (target.locatorMethod.equals(m.getName()) && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == Class.class) {
+                    try {
+                        m.setAccessible(true);
+                        Object svc = m.invoke(null, key);
+                        if (svc != null) {
+                            return svc;
+                        }
+                    } catch (Throwable t) {
+                        log("locateService(" + target.locatorClass + ") failed: " + t);
+                    }
                 }
             }
         }
@@ -1026,91 +1454,113 @@ public class WxPicLabelModule extends XposedModule {
      * 等聊天页回来后按间隔补发文件名。
      */
     private void hookBatchEntry(ClassLoader cl) {
-        Class<?> u = Reflect.findClass("db0.u", cl);
-        if (u == null) {
-            return;
-        }
-        for (Method m : u.getDeclaredMethods()) {
-            if (!"Vj".equals(m.getName()) || m.getParameterCount() != 1) {
+        WxTarget[] targets = runtimeTargets();
+        for (WxTarget target : targets) {
+            if (!filled(target.batchClass, target.batchMethod, target.paramsClass)) {
                 continue;
             }
-            final String hookKey = "Vj@" + System.identityHashCode(cl);
-            if (isHooked(hookKey)) {
-                return;
-            }
-            try {
-                hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (!Boolean.TRUE.equals(replayGuard.get())) {
-                                // 这一路跑在 Binder 线程的 PROTECTIVE 回调里：异常抛出去宿主只看到
-                                // 默认返回值（这一批静默不带文件名），日志里一个字都没有。自己兜住。
-                                try {
-                                    armFromParams(chain.getArg(0));
-                                } catch (Throwable t) {
-                                    log("fallback: armFromParams failed: " + t);
-                                }
-                            }
-                            return chain.proceed();
-                        });
-                // 挂成功才记账：先记账再挂，一次失败就再也不会重试
-                markHooked(hookKey);
-                log("hooked batch entry: db0.u#Vj");
-            } catch (Throwable t) {
-                log("hook Vj failed: " + t);
-            }
-        }
-    }
-
-    /** {@code xm5.y#Fj(f9)}：单张发送成功（气泡转圈消失），接管用它当打字节拍。 */
-    private void hookImageSent(ClassLoader cl) {
-        Class<?> cls = Reflect.findClass("xm5.y", cl);
-        if (cls == null) {
-            log("send-succ: xm5.y not found (fallback to fixed gap)");
-            return;
-        }
-        for (Method m : cls.getDeclaredMethods()) {
-            if (!"Fj".equals(m.getName())) {
+            Class<?> u = Reflect.findClass(target.batchClass, cl);
+            if (u == null) {
                 continue;
             }
-            Class<?>[] pt = m.getParameterTypes();
-            int f9Idx = -1;
-            for (int i = 0; i < pt.length; i++) {
-                if ("com.tencent.mm.storage.f9".equals(pt[i].getName())) {
-                    f9Idx = i;
-                    break;
+            for (Method m : u.getDeclaredMethods()) {
+                if (!target.batchMethod.equals(m.getName()) || m.getParameterCount() != 1
+                        || !target.paramsClass.equals(m.getParameterTypes()[0].getName())) {
+                    continue;
                 }
-            }
-            if (f9Idx < 0) {
-                continue;
-            }
-            final int fi = f9Idx;
-            final String hookKey = "Fj" + pt.length + "@" + System.identityHashCode(cl);
-            if (isHooked(hookKey)) {
-                return;
-            }
-            try {
-                hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            Object ret = chain.proceed();
-                            try {
-                                if (isImage(chain.getArg(fi))) {
-                                    imageSent.incrementAndGet();
-                                    // 计数先加、再唤醒：等待方基于「新值」判断，不会被假唤醒骗走
-                                    synchronized (sentSignal) {
-                                        sentSignal.notifyAll();
+                final String hookKey = "batch:" + target.batchClass + "#" + m.getName() + "@"
+                        + System.identityHashCode(cl);
+                if (isHooked(hookKey)) {
+                    return;
+                }
+                try {
+                    hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (!Boolean.TRUE.equals(replayGuard.get())) {
+                                    // 这一路跑在 Binder 线程的 PROTECTIVE 回调里：异常抛出去宿主只看到
+                                    // 默认返回值（这一批静默不带文件名），日志里一个字都没有。自己兜住。
+                                    try {
+                                        armFromParams(chain.getArg(0));
+                                    } catch (Throwable t) {
+                                        log("fallback: armFromParams failed: " + t);
                                     }
                                 }
-                            } catch (Throwable ignored) {
-                                // 只做计数
-                            }
-                            return ret;
-                        });
-                markHooked(hookKey);
-                log("hooked send-succ: xm5.y#Fj/" + pt.length + " f9Idx=" + fi);
-            } catch (Throwable t) {
-                log("hook send-succ failed: " + t);
+                                return chain.proceed();
+                            });
+                    // 挂成功才记账：先记账再挂，一次失败就再也不会重试
+                    markHooked(hookKey);
+                    log("hooked batch entry: " + target.batchClass + "#" + target.batchMethod
+                            + " [" + target.version + "]");
+                    return;
+                } catch (Throwable t) {
+                    log("hook batch entry failed: " + target.batchClass + "#" + target.batchMethod
+                            + ": " + t);
+                }
             }
         }
+        log("batch entry: no matching target in " + targets.length + " profiles");
+    }
+
+    /** {@code xm5.y#Fj(f9)} / {@code ur5.y#Sj(i9)}：单张发送成功（气泡转圈消失），接管用它当打字节拍。 */
+    private void hookImageSent(ClassLoader cl) {
+        WxTarget[] targets = runtimeTargets();
+        for (WxTarget target : targets) {
+            if (!filled(target.sentClass, target.sentMethod, target.messageClass)) {
+                continue;
+            }
+            Class<?> cls = Reflect.findClass(target.sentClass, cl);
+            if (cls == null) {
+                continue;
+            }
+            for (Method m : cls.getDeclaredMethods()) {
+                if (!target.sentMethod.equals(m.getName())) {
+                    continue;
+                }
+                Class<?>[] pt = m.getParameterTypes();
+                int msgIdx = -1;
+                for (int i = 0; i < pt.length; i++) {
+                    if (target.messageClass.equals(pt[i].getName())) {
+                        msgIdx = i;
+                        break;
+                    }
+                }
+                if (msgIdx < 0) {
+                    continue;
+                }
+                final int fi = msgIdx;
+                final String hookKey = "sent:" + target.sentClass + "#" + m.getName() + "/"
+                        + pt.length + "@" + System.identityHashCode(cl);
+                if (isHooked(hookKey)) {
+                    return;
+                }
+                try {
+                    hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object ret = chain.proceed();
+                                try {
+                                    if (isImage(chain.getArg(fi))) {
+                                        imageSent.incrementAndGet();
+                                        // 计数先加、再唤醒：等待方基于「新值」判断，不会被假唤醒骗走
+                                        synchronized (sentSignal) {
+                                            sentSignal.notifyAll();
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                    // 只做计数
+                                }
+                                return ret;
+                            });
+                    markHooked(hookKey);
+                    log("hooked send-succ: " + target.sentClass + "#" + target.sentMethod + "/" + pt.length
+                            + " msgIdx=" + fi + " [" + target.version + "]");
+                    return;
+                } catch (Throwable t) {
+                    log("hook send-succ failed: " + t);
+                }
+            }
+        }
+        log("send-succ: no matching target in " + targets.length
+                + " profiles (fallback to fixed gap)");
     }
 
     // ------------------------------------------------------------------ 钩子：相册「记忆」开关

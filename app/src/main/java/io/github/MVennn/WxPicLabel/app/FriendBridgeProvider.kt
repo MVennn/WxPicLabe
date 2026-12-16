@@ -48,6 +48,8 @@ class FriendBridgeProvider : ContentProvider() {
         const val PATH_FRIENDS = BridgeProtocol.PATH_FRIENDS
         /** 发送记录（同名图片计数表）回传通道。 */
         const val PATH_RECORDS = BridgeProtocol.PATH_RECORDS
+        /** 宿主自动适配状态回传通道（整份文本，非 JSON）。 */
+        const val PATH_ADAPTATION = BridgeProtocol.PATH_ADAPTATION
         /** 只读探针（见 [BridgeProtocol.PATH_STATUS]）。 */
         const val PATH_STATUS = BridgeProtocol.PATH_STATUS
         const val SCHEMA = BridgeProtocol.SCHEMA
@@ -88,9 +90,12 @@ class FriendBridgeProvider : ContentProvider() {
         private const val KEY_FETCHED_AT = "fetched_at"
         private const val KEY_RECORDS_JSON = "records_json"
         private const val KEY_RECORDS_AT = "records_at"
+        private const val KEY_ADAPTATION_TEXT = "adaptation_text"
+        private const val KEY_ADAPTATION_AT = "adaptation_at"
         /** 分片键前缀：好友与记录共用同一个 prefs 文件，靠前缀分开。 */
         private const val PENDING_FRIENDS = "pending_"
         private const val PENDING_RECORDS = "pending_r_"
+        private const val PENDING_ADAPTATION = "pending_a_"
     }
 
     override fun onCreate(): Boolean = true
@@ -117,13 +122,28 @@ class FriendBridgeProvider : ContentProvider() {
         if (values == null) {
             return null
         }
-        val isFriends = uri.lastPathSegment == PATH_FRIENDS
-        if (!isFriends && uri.lastPathSegment != PATH_RECORDS) {
+        val path = uri.lastPathSegment
+        val isFriends = path == PATH_FRIENDS
+        val isRecords = path == PATH_RECORDS
+        val isAdaptation = path == PATH_ADAPTATION
+        if (!isFriends && !isRecords && !isAdaptation) {
             return null
         }
-        val pendingPrefix = if (isFriends) PENDING_FRIENDS else PENDING_RECORDS
-        val targetKey = if (isFriends) KEY_JSON else KEY_RECORDS_JSON
-        val stampKey = if (isFriends) KEY_FETCHED_AT else KEY_RECORDS_AT
+        val pendingPrefix = when {
+            isFriends -> PENDING_FRIENDS
+            isRecords -> PENDING_RECORDS
+            else -> PENDING_ADAPTATION
+        }
+        val targetKey = when {
+            isFriends -> KEY_JSON
+            isRecords -> KEY_RECORDS_JSON
+            else -> KEY_ADAPTATION_TEXT
+        }
+        val stampKey = when {
+            isFriends -> KEY_FETCHED_AT
+            isRecords -> KEY_RECORDS_AT
+            else -> KEY_ADAPTATION_AT
+        }
         val chunk = values.getAsString(COL_CHUNK) ?: return null
         val index = values.getAsInteger(COL_INDEX) ?: return null
         val total = values.getAsInteger(COL_TOTAL) ?: return null
@@ -158,7 +178,16 @@ class FriendBridgeProvider : ContentProvider() {
                 // 按前缀清全部分片，不是只清 0..total-1：上一批如果更长（比如 6 片），
                 // 这一批只有 3 片时 3..5 号分片会永远留在盘上，下次拼装照样把它们带上。
                 for (key in store.all.keys) {
-                    if (key.startsWith(pendingPrefix)) {
+                    // 好友的前缀 pending_ 同时是 pending_r_ / pending_a_ 的前缀：
+                    // 不能按 startsWith 直接清，否则并发上报的记录或适配分片会被一起删掉。
+                    val matches = when {
+                        isFriends -> key.startsWith(PENDING_FRIENDS)
+                            && !key.startsWith(PENDING_RECORDS)
+                            && !key.startsWith(PENDING_ADAPTATION)
+                        isRecords -> key.startsWith(PENDING_RECORDS)
+                        else -> key.startsWith(PENDING_ADAPTATION)
+                    }
+                    if (matches) {
                         e.remove(key)
                     }
                 }

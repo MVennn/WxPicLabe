@@ -8,7 +8,7 @@
 
 | 文档 | 一句话定位 |
 | --- | --- |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 模块架构：UiSender 视图层逐条发送、选图 Hook 与七个 Hook 点、降级策略、已知限制 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 模块架构：UiSender 视图层逐条发送、选图 Hook 与七个 Hook 点、运行时 DEX 自动适配、降级策略、已知限制 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 排错手册：按「现象 → 步骤 → 原因 / 解法」组织 |
 | [SEND-DESIGN.md](SEND-DESIGN.md) | 发送方案：内部发送面（f9/g9/b3/MsgQuoteItem）实测清单与 A/B 方案对比 |
 | [IMG-LABEL-SEND-SETTINGS.md](IMG-LABEL-SEND-SETTINGS.md) | 发送设置：同一张图重复发送追加 +2/+3 的计数存储、开关层级与改动清单 |

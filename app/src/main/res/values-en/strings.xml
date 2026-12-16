@@ -407,4 +407,23 @@
     <string name="filter_ignore_case">Ignore letter case</string>
     <string name="filter_match_original">Also match the original file name</string>
     <string name="filter_match_original_summary">Off = only the renamed text is checked</string>
+    <string name="adaptation_section">Version adaptation</string>
+    <string name="adaptation_title">Version adaptation</string>
+    <string name="adaptation_entry">Adaptation status</string>
+    <string name="adaptation_summary_none">No adaptation info yet</string>
+    <string name="adaptation_summary_complete">WeChat %1$s · Adapted</string>
+    <string name="adaptation_summary_incomplete">WeChat %1$s · %2$d not adapted</string>
+    <string name="adaptation_state_title">Adaptation status</string>
+    <string name="adaptation_note_none">No adaptation info yet. Enable the module and open WeChat first.</string>
+    <string name="adaptation_note_known">Adapted · WeChat %1$s</string>
+    <string name="adaptation_note_auto">Automatic adaptation complete · WeChat %1$s</string>
+    <string name="adaptation_note_incomplete">Not fully adapted · WeChat %1$s</string>
+    <string name="adaptation_refresh">Refresh status</string>
+    <string name="adaptation_refreshed">Adaptation status refreshed</string>
+    <string name="adaptation_missing_title">Unresolved</string>
+    <string name="adaptation_missing_note">Unavailable: %1$s</string>
+    <string name="adaptation_item_takeover">File names alongside photos</string>
+    <string name="adaptation_item_batch">Photo batch selection</string>
+    <string name="adaptation_item_sent">Send-complete confirmation</string>
+    <string name="adaptation_item_locator">Send service access</string>
 </resources>

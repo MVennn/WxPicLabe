@@ -52,6 +52,7 @@ Hook 与数据链路见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 | `ImgLabelRecordScreen.kt` | 发送记录（同名图片计数表） | 三级 |
 | `ImgLabelFilterScreen.kt` | 文字过滤（黑白名单）：开关定名单，关键字逐条增删 | 三级 |
 | `ImgLabelRepeatWindowScreen.kt` | 重复图片的追加次数设置：时段逐条增删，删空即全天 | 三级 |
+| `AdaptationStatusScreen.kt` | 版本适配：可点「刷新状态」行 + `CardNote` 当前结果（微信版本 · 已适配/几项未适配）；未完成时用「未完成项」列用户能力名。只读 `AdaptationStore`，不展示内部类名/DTO | 三级 |
 | `MarkdownText.kt` | 免责声明 / 开源声明的 Markdown 渲染 | 二级 |
 
 **视觉与基础件**

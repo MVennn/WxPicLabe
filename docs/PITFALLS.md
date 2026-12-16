@@ -210,3 +210,21 @@
 - **现象**：设置页开关打开了，同名图连发两张，第 2 张图上什么都没有，也没有自检 Toast；附言里同样没有 ` +2`。
 - **根因**：`draftFor` 里 `repeatOn` 只看 `IMG_LABEL_REPEAT_COUNT`，只开「次数画进图片」时计数器根本不 bump，`draft.n` 恒为 `0`，`badgeFor` 在第一道 `n < 2` 就静默返回 null。次因：相册条目经常是 `content://`（靠媒体库 id 取像素），只把本地路径字段换成本地副本对微信无效。
 - **怎么避**：派生显示类开关要自带数据源语义 —— `repeatOn = cfgBool(REPEAT_COUNT) || cfgBool(REPEAT_BADGE)`，并在设置页把两个开关互锁（开角标自动开次数、关次数自动关角标）。条目改写认全四种写法（`String` 裸路径 / `file://` 字符串 / `file Uri` / `java.io.File`），`content Uri` 走 `ImageBadge#publish` 插 `Pictures/WxPicLabelBadge/` 再换 Uri，记录延迟 60 秒 `unpublish`（立刻删会把在途上传掐成裂图）。判据：日志等级调「调试」后每批一次 Toast，文案直接指出卡在「取不到原图路径 / 副本没生成 / 选图条目改不动」哪一档，失败档另打一行 `badge dump` 转储条目字段。
+
+## 37. 微信 8.0.81 注入成功、相册「文件名」勾选框可见，但发图仍按默认整批直发
+
+- **现象**：升级到微信 8.0.81（versionCode 3240）后模块注入成功，相册「原图」右边的「文件名」勾选框照常出现、也能勾选；点发送后所有选图仍由微信原样整批发出去，勾了文件名也不跟随。logcat 只有「找不到目标」记录，无崩溃。
+- **根因**：R8 在 8.0.81 重编了发送链的整套混淆名，而相册开关挂在稳定的 `AlbumPreviewUI` 上所以仍能注入。旧点全部失效：接管入口 `on5.f#a(qa0.k, …, Runnable)` → `ls5.p#c(LifecycleScope, ls5.r, ls5.p, int, String, int, long, cf5.a, String, Runnable, tb0.k)`（实际逻辑转进协程 `ls5.o`，但外部仍经此静态合成方法）；批次入口 `db0.u#Vj(qa0.k)` → `gc0.c1#vk(tb0.k)`；成功信号 `xm5.y#Fj(f9)` → `ur5.y#Sj(i9)`（同类的 `Rj` 是旧 `Ej`，别挂错）；服务定位器 `fi5.n0#c(Class)` → `dn5.n0#c(Class)`；params DTO `qa0.k` → `tb0.k`。并且 8.0.81 里旧名字有的已不存在、有的撞到完全无关的新类（例如 `on5.f#a(Closeable)`），只按旧名字找必落空。
+- **怎么避**：版本符号全部集中到 `WxPicLabelModule.WX_TARGETS`（一组 = 一个微信版本），每个钩子循环取第一个「类存在 + 方法名 + 参数类型」命中的组，不要求整版全部符号来自同一组；升级微信先用 `.work/` 下的 dex 索引做结构指纹比对（method insns 大小多重集 + 同一类字段/同串日志复核），再改表并跑 `build.cmd`。证据：8.0.80 / 8.0.81 两版 `xm5.y#Fj`↔`ur5.y#Sj` 的 insns 143↔144、regs 12↔12，`Ej`↔`Rj` 129↔130/regs 13↔13，`db0.u#Vj` 与 `gc0.c1#vk` 同含 `legacy_image_preparation_finished` 等日志串。
+
+## 38. 自动适配只按「名字像」或「只命中一条日志」就挂，会把宿主带崩或接到稳定 UI 回调
+
+- **现象（风险形态）**：宿主重混淆后同名/同串的类与方法不止一个。`album_media_send_succ` 同时出现在稳定 UI 回调 `LocalMediaPickerReportService$sendSuccessListener$1#callback` 与真正的发送成功回调；`MicroMsg.ImgSendLogic` 既出现在稳定 `SendImgProxyUI` 内部类，又出现在目标发送逻辑；只拿第一个命中会把 `imageSent` 计数挂到 UI 回调上或漏记，甚至把普通方法当接管入口在 `hook` 后改 `args`。
+- **根因**：常量串只是候选入口，不是身份；要淘汰同名候选必须同时核对方法原型（owner、DTO/Runnable、消息类参数位置）与所在类结构（Activity 字段 + 两个 HashMap 字段；launcher 必须真的 `new-instance` 命中锚点的逻辑类）。只匹配一个维度就会把稳定类或无关重载接进来。
+- **怎么避**：所有锚点都在 `feature/adapt/DexDiscovery.java` 里过「常量串 + 原型/字段结构 + 候选唯一」三重硬校验；同分、多候选、DTO 对不上都返回未适配，不猜第一个；部分成功只保留通过项，未适配项由 Toast 与设置页「版本适配」按用户可理解的能力报告暂不可用项（类名、方法名、DTO 与内部原因只进日志/文档，不进界面）。自动搜索不是架构变更的免修承诺，缺项时回到 `WX_TARGETS` 人工补映射。
+
+## 39. 自动适配状态页把内部定位字段和解释句直接当用户文案
+
+- **现象**：新增「版本适配状态」首版把 `versionCode`、APK 指纹、`类名#方法`、DTO、`关键钩子`、内部失败原因直接列进设置页；分区名超过 5 字（如「自动识别的参数类型」），入口副标题接近 30 字，刷新动作下面还写着只是复述标题的说明副标题；所有只读信息也被做成 `BasicComponent` 行，违反「卡内只放可点行」。
+- **根因**：按实现数据模型（`DexDiscovery.Report`）逐字段渲染，把「调试齐全」当成「用户需要」；省掉了从内部报告到用户状态的翻译步骤，也没有对照 `DESIGN-SYSTEM.md` §7 与 `NAMING.md` §3、§5 做交付前文案检查。
+- **怎么避**：界面只保留三层——分区名 2–5 字名词（「适配状态」「未完成项」）、可点动作行（「刷新状态」，即时结果用 Toast「已刷新适配状态」）、`CardNote` 结果与空态/未完成能力；入口副标题只用状态模板「微信 8.0.81 · 已适配」「微信 8.0.82 · 2 项未适配」（中文 ≤20 字、英文 ≤60 字符），不写机制、不带说明性副标题。内部字段留在 `DexDiscovery.Report` 日志、桥接快照和开发文档，映射为用户能力名（文件名随图发送、选图批次处理、发送完成确认、发送服务读取）后才准进 UI；Toast 同样不得漏出「接管入口 / DTO / 成功信号」等实现词。

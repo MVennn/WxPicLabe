@@ -26,6 +26,9 @@ object BridgeProtocol {
     /** 发送记录回传：整份文档的字符切片，Provider 只按序拼接、不改结构。 */
     const val PATH_RECORDS = "records"
 
+    /** 宿主自动适配状态回传：整份文本的字符切片，Provider 只按序拼接、不改结构。 */
+    const val PATH_ADAPTATION = "adaptation"
+
     /**
      * 只读探针：返回 schema / 模块版本 / 回传时间 / 能力开关 / 快照规模。
      *

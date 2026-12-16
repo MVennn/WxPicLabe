@@ -15,9 +15,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.MVennn.WxPicLabel.R
+import io.github.MVennn.WxPicLabel.app.AdaptationStore
 import io.github.MVennn.WxPicLabel.app.ModulePreferences
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
 import io.github.MVennn.WxPicLabel.feature.imglabel.BadgePosition
@@ -48,8 +50,11 @@ internal fun ImgLabelSendScreen(
     onOpenRename: () -> Unit = {},
     onOpenFilter: () -> Unit = {},
     onOpenRepeatWindow: () -> Unit = {},
+    onOpenAdaptation: () -> Unit = {},
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
+    val adaptation = AdaptationStore.read(context)
 
     val onlySelected by rememberBoolPref(
         ConfigKeys.IMG_LABEL_SCOPE_ONLY_SELECTED,
@@ -126,6 +131,16 @@ internal fun ImgLabelSendScreen(
             .verticalScroll(scrollState),
     ) {
         Spacer(Modifier.height(8.dp))
+
+        SmallTitle(stringResource(R.string.adaptation_section))
+        Card(modifier = Modifier.cardPadding()) {
+            BasicComponent(
+                title = stringResource(R.string.adaptation_entry),
+                summary = adaptationEntrySummary(adaptation),
+                endActions = { ArrowRightIcon() },
+                onClick = onOpenAdaptation,
+            )
+        }
 
         SmallTitle(stringResource(R.string.img_label_section_scope))
         Card(modifier = Modifier.cardPadding()) {

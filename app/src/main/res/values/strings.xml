@@ -414,4 +414,23 @@
     <string name="filter_ignore_case">忽略大小写</string>
     <string name="filter_match_original">连原文件名一起匹配</string>
     <string name="filter_match_original_summary">关掉就只看重命名后的文字</string>
+    <string name="adaptation_section">版本适配</string>
+    <string name="adaptation_title">版本适配</string>
+    <string name="adaptation_entry">适配状态</string>
+    <string name="adaptation_summary_none">还没有适配信息</string>
+    <string name="adaptation_summary_complete">微信 %1$s · 已适配</string>
+    <string name="adaptation_summary_incomplete">微信 %1$s · %2$d 项未适配</string>
+    <string name="adaptation_state_title">适配状态</string>
+    <string name="adaptation_note_none">还没有适配信息。请先启用模块并打开微信。</string>
+    <string name="adaptation_note_known">已适配 · 微信 %1$s</string>
+    <string name="adaptation_note_auto">自动适配完成 · 微信 %1$s</string>
+    <string name="adaptation_note_incomplete">未完全适配 · 微信 %1$s</string>
+    <string name="adaptation_refresh">刷新状态</string>
+    <string name="adaptation_refreshed">已刷新适配状态</string>
+    <string name="adaptation_missing_title">未完成项</string>
+    <string name="adaptation_missing_note">暂不可用：%1$s</string>
+    <string name="adaptation_item_takeover">文件名随图发送</string>
+    <string name="adaptation_item_batch">选图批次处理</string>
+    <string name="adaptation_item_sent">发送完成确认</string>
+    <string name="adaptation_item_locator">发送服务读取</string>
 </resources>

@@ -52,12 +52,14 @@ internal sealed interface Route {
     data object ImgLabelFilter : Route
     /** 三级：重复图片的追加时段（+N 只在时段内累计） */
     data object ImgLabelRepeatWindow : Route
+    /** 三级：宿主版本自动适配状态（已定位 / 未完成明细） */
+    data object ImgLabelAdaptation : Route
 }
 
 /** 三级页 → 它压在下面的那个二级页；不是三级页返回 null。 */
 private fun editParent(route: Route): Route? = when (route) {
     Route.ImgLabelScope, Route.ImgLabelRename, Route.ImgLabelRecord,
-    Route.ImgLabelFilter, Route.ImgLabelRepeatWindow -> Route.ImgLabelSend
+    Route.ImgLabelFilter, Route.ImgLabelRepeatWindow, Route.ImgLabelAdaptation -> Route.ImgLabelSend
     else -> null
 }
 
@@ -82,6 +84,7 @@ private object RouteSaver : Saver<Route, String> {
         Route.ImgLabelRecord -> "img_label_record"
         Route.ImgLabelFilter -> "img_label_filter"
         Route.ImgLabelRepeatWindow -> "img_label_repeat_window"
+        Route.ImgLabelAdaptation -> "img_label_adaptation"
     }
 
     override fun restore(value: String): Route = when (value) {
@@ -93,6 +96,7 @@ private object RouteSaver : Saver<Route, String> {
         "img_label_record" -> Route.ImgLabelRecord
         "img_label_filter" -> Route.ImgLabelFilter
         "img_label_repeat_window" -> Route.ImgLabelRepeatWindow
+        "img_label_adaptation" -> Route.ImgLabelAdaptation
         else -> Route.Home
     }
 }
@@ -308,6 +312,7 @@ internal fun MainScreen(initialRoute: Route = Route.Home) {
                                 onOpenRename = { route = Route.ImgLabelRename },
                                 onOpenFilter = { route = Route.ImgLabelFilter },
                                 onOpenRepeatWindow = { route = Route.ImgLabelRepeatWindow },
+                                onOpenAdaptation = { route = Route.ImgLabelAdaptation },
                             )
                         }
 
@@ -358,6 +363,13 @@ internal fun MainScreen(initialRoute: Route = Route.Home) {
                                 onBack = { route = Route.ImgLabelSend },
                             ) {
                                 ImgLabelRepeatWindowScreen()
+                            }
+
+                            Route.ImgLabelAdaptation -> SubScreen(
+                                title = stringResource(R.string.adaptation_title),
+                                onBack = { route = Route.ImgLabelSend },
+                            ) {
+                                ImgLabelAdaptationScreen()
                             }
 
                             else -> Unit
