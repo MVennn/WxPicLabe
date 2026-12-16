@@ -1,5 +1,7 @@
 package io.github.MVennn.WxPicLabel.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -30,9 +32,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.MVennn.WxPicLabel.R
 import io.github.MVennn.WxPicLabel.app.ModulePreferences
+import io.github.MVennn.WxPicLabel.app.RecordCopy
 import io.github.MVennn.WxPicLabel.app.RecordEdits
 import io.github.MVennn.WxPicLabel.app.RecordStore
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
+import io.github.MVennn.WxPicLabel.feature.imglabel.RepeatWindow
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -301,6 +305,17 @@ internal fun ImgLabelRecordScreen() {
     // 时间范围菜单的锚点：ChoiceDialogSpec 必须贴着触发它的那一行弹出，不锚定会退化成全宽居中大列表
     var rangeAnchor by remember { mutableStateOf<Rect?>(null) }
 
+    // 复制出来的重命名跟发送端用同一口径：追加次数开关 + 当前时段，按记录自己的发送时刻判定
+    val repeatOn by rememberBoolPref(
+        ConfigKeys.IMG_LABEL_REPEAT_COUNT,
+        ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_COUNT,
+    )
+    val repeatWindowRaw by rememberStringPref(
+        ConfigKeys.IMG_LABEL_REPEAT_WINDOW,
+        ConfigKeys.DEFAULT_IMG_LABEL_REPEAT_WINDOW,
+    )
+    val repeatWindow = remember(repeatWindowRaw) { RepeatWindow.parse(repeatWindowRaw) }
+
     fun requestRefresh() {
         ModulePreferences.edit {
             putString(ConfigKeys.IMG_LABEL_RECORD_DUMP, System.currentTimeMillis().toString())
@@ -363,6 +378,8 @@ internal fun ImgLabelRecordScreen() {
     val groupDeleteAction = stringResource(R.string.record_group_delete_action)
     val groupDeleted = stringResource(R.string.record_group_deleted)
     val groupDeleteNone = stringResource(R.string.record_group_delete_none)
+    val groupCopyAction = stringResource(R.string.record_group_copy)
+    val groupCopied = stringResource(R.string.record_group_copied)
     val clearedText = stringResource(R.string.img_label_repeat_cleared)
     val clearTitle = stringResource(R.string.img_label_repeat_clear)
     val clearMessage = stringResource(R.string.record_clear_message)
@@ -433,43 +450,68 @@ internal fun ImgLabelRecordScreen() {
     }
 
     /**
-     * 长按组头：把这一时间段的记录整段删掉。
+     * 长按组头：先选择「复制」或「删除整段」。
      *
-     * 一次长批次发歪就是一百多条，逐条点「删除这条」不现实。删除仍走
-     * [ConfirmDialogSpec] 二次确认，且只动「可编辑」的记录 —— 旧版聚合行没有 seq，
-     * 微信侧也没有对应的逐次台账，删不了。
+     * 复制把这个时间段的所有重命名按原顺序一行一条写入剪贴板；是否在名字后追加
+     * ` +N` 由 [RecordCopy] 按当前重复追加次数开关、时段设置和该条的发送时刻决定。
+     * 删除仍走 [ConfirmDialogSpec] 二次确认，且只动「可编辑」的记录 —— 旧版聚合行
+     * 没有 seq，微信侧也没有对应的逐次台账，删不了（复制不受此限制）。
      */
-    fun openGroupMenu(g: EventGroup) {
+    fun openGroupMenu(g: EventGroup, anchor: Rect?) {
         val ctrl = dialogs ?: return
         val deletable = g.events.filter { it.editable }
-        if (deletable.isEmpty()) {
+        fun askDelete() {
+            if (deletable.isEmpty()) {
+                ctrl.showConfirm(
+                    ConfirmDialogSpec(
+                        title = legacyTitle,
+                        message = groupDeleteNone,
+                        confirmText = knownText,
+                        cancelText = "",
+                        onConfirm = {},
+                    ),
+                )
+                return
+            }
             ctrl.showConfirm(
                 ConfirmDialogSpec(
-                    title = legacyTitle,
-                    message = groupDeleteNone,
-                    confirmText = knownText,
-                    cancelText = "",
-                    onConfirm = {},
+                    title = groupDeleteTitle,
+                    message = groupDeleteMessage.format(deletable.size),
+                    confirmText = groupDeleteAction,
+                    cancelText = cancelText,
+                    onConfirm = {
+                        // 一条条 commit 会写盘一百多次、令牌换一百多次，微信那边每次换令牌
+                        // 都整表重算一遍 —— 一次提交整段
+                        ops = RecordEdits.commitAll(ctx, deletable.map { "d|" + it.seq })
+                        Toast.makeText(
+                            ctx,
+                            groupDeleted.format(deletable.size),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        requestRefresh()
+                    },
                 ),
             )
-            return
         }
-        ctrl.showConfirm(
-            ConfirmDialogSpec(
-                title = groupDeleteTitle,
-                message = groupDeleteMessage.format(deletable.size),
-                confirmText = groupDeleteAction,
-                cancelText = cancelText,
-                onConfirm = {
-                    // 一条条 commit 会写盘一百多次、令牌换一百多次，微信那边每次换令牌
-                    // 都整表重算一遍 —— 一次提交整段
-                    ops = RecordEdits.commitAll(ctx, deletable.map { "d|" + it.seq })
-                    Toast.makeText(
-                        ctx,
-                        groupDeleted.format(deletable.size),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    requestRefresh()
+        ctrl.showChoice(
+            ChoiceDialogSpec(
+                items = listOf(groupCopyAction, groupDeleteAction),
+                selectedIndex = -1,
+                anchor = anchor,
+                onSelect = { index ->
+                    when (index) {
+                        0 -> {
+                            val text = RecordCopy.text(g.events, repeatOn, repeatWindow)
+                            ctx.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("WxPicLabel", text))
+                            Toast.makeText(
+                                ctx,
+                                groupCopied.format(g.events.size),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        1 -> askDelete()
+                    }
                 },
             ),
         )
@@ -679,15 +721,18 @@ internal fun ImgLabelRecordScreen() {
                         roundedBottom = row.bottomRounded,
                     ) {
                         val g = row.group
+                        val headAnchor = remember { mutableStateOf<Rect?>(null) }
                         BasicComponent(
-                            // 点击 = 展开/收起，长按 = 整段删除。
+                            // 点击 = 展开/收起，长按 = 弹出「复制 / 删除整段」选择。
                             // 手势必须挂在这一层：onClick 传 null 时 miuix 的 BasicComponent
                             // 内部不装 clickable（ComponentKt 里 onClick 为 null 直接走
                             // Modifier.Companion），外层 combinedClickable 才收得到事件。
-                            modifier = Modifier.combinedClickable(
-                                onClick = { toggle(g.key) },
-                                onLongClick = { openGroupMenu(g) },
-                            ),
+                            modifier = Modifier
+                                .onGloballyPositioned { headAnchor.value = it.boundsInWindow() }
+                                .combinedClickable(
+                                    onClick = { toggle(g.key) },
+                                    onLongClick = { openGroupMenu(g, headAnchor.value) },
+                                ),
                             // 组头**永远是这一批的时间戳** —— 它就是「调出那一堆图」的入口；
                             // 旧版来源只作为摘要后缀，不能顶掉时间（顶掉了这段历史就没有时间入口）
                             title = groupTimeText(g, dayFmt, hmFmt, hmsFmt),

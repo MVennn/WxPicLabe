@@ -346,6 +346,8 @@
     <string name="record_group_delete_title">Delete this time range?</string>
     <string name="record_group_delete_message">All %1$d records in this range leave the send history together. Photos already sent in WeChat stay untouched.</string>
     <string name="record_group_delete_action">Delete range</string>
+    <string name="record_group_copy">Copy</string>
+    <string name="record_group_copied">Copied %1$d renamed labels</string>
     <string name="record_group_deleted">Deleted %1$d records in this range</string>
     <string name="record_group_delete_none">This range is a legacy aggregate record with no per-event detail, so single entries can not be removed. To wipe everything, use "Clear send history".</string>
     <string name="record_delete_title">Delete this record?</string>
