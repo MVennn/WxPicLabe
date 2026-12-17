@@ -137,6 +137,22 @@ internal class TimeRangeDialogSpec(
     override val anchor: Rect? = null,
 ) : DialogSpec
 
+/** 归位时间弹窗：一组本地日期时刻滚轮（年/月/日/时/分），把整批记录归位到所选时刻。 */
+internal class DateTimeDialogSpec(
+    val title: String,
+    /** 说明文字；空串时整行不出现 */
+    val message: String,
+    /** 滚轮初值：本地 epoch 毫秒（秒会被忽略） */
+    val initialMillis: Long,
+    /** 年份滚轮闭区间，四位数年份宽轮 */
+    val minYear: Int,
+    val maxYear: Int,
+    val confirmText: String,
+    val cancelText: String,
+    val onConfirm: (Long) -> Unit,
+    override val anchor: Rect? = null,
+) : DialogSpec
+
 /**
  * 图片预览弹窗：贴屏幕底部、从下往上滑入（与「重置模块」确认弹窗同一个壳）。
  *
@@ -240,6 +256,13 @@ internal class DialogController {
 
     /** 弹出时段选择（贴底、从下往上滑入） */
     fun showTimeRange(s: TimeRangeDialogSpec) {
+        afterDismiss = null
+        closing = false
+        spec = s
+    }
+
+    /** 弹出归位时间选择（贴底、从下往上滑入） */
+    fun showDateTime(s: DateTimeDialogSpec) {
         afterDismiss = null
         closing = false
         spec = s

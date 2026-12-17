@@ -281,13 +281,14 @@ BasicComponent(
 |---|---|---|---|
 | **行内选择器** | 离散取值（模式 / 主题 / 分隔符 / 等级） | `BasicComponent` + `ChoiceDialogSpec` | 收起动画之后 |
 | **一行入口 + 弹层输入** | 需要打字的任何值（单个文字、多行规则表的一次新增、数字） | `BasicComponent` + `TextInputDialogSpec` | 收起动画之后 |
-| **一行入口 + 滚轮** | 时间 / 时段这类**有刻度**的值（追加次数时段） | `BasicComponent` + `TimeRangeDialogSpec` | 收起动画之后 |
+| **一行入口 + 滚轮** | 时间 / 时段 / 日期时刻这类**有刻度**的值（追加次数时段、导入归位时间） | `BasicComponent` + `TimeRangeDialogSpec` / `DateTimeDialogSpec` | 收起动画之后 |
 | **页内搜索** | 在已有列表里筛（不落配置） | `AppSearchField` | 只 `remember`，不持久化 |
 
 **硬约束**：
 - 页面上**不常驻** `TextField`（唯一例外是搜索框）。常驻输入框会把页面撑高，且「框里的字」与「已保存的字」是两回事。
 - 需要打字的值**一律**「一行入口 + 弹层」，清空走二次确认。
-- 时间 / 时段这类有刻度的值**不让打字**：用上下滑动的滚轮（`TimeRangeDialogSpec`）。手打 `15:30-17:30` 要切输入法、还要教用户分隔符与格式，滚轮给不出非法输入。
+- 时间 / 时段 / 日期时刻这类有刻度的值**不让打字**：用上下滑动的滚轮（时段 `TimeRangeDialogSpec`、单个日期时刻 `DateTimeDialogSpec`）。手打 `15:30-17:30` 或日期格式要切输入法、还要教用户分隔符与格式，滚轮给不出格式非法输入。
+- 日期时刻五列表格（年/月/日/时/分）在 `DateTimeDialogSpec` 内按 `Row` 权重分列，每列上方固定单位标签、年份列约 1.65 倍宽；别用固定窄宽 `NumberPicker` 拼五轮，否则四位数年份会被截成 `2...`，滚轮上方也不该靠符号猜列义。
 - 页内搜索**只** `remember`，下次进来是干净的全量视图。
 
 ### 4.2 页内搜索框 AppSearchField（唯一实现）
@@ -353,6 +354,7 @@ BasicComponent(
 | 确认一件有后果的事 | `ConfirmDialogSpec` | **恒为 `null`**（贴底） | 取消 + 确定；`cancelText` 传空串则只画一颗 |
 | 输入文字 / 数字 | `TextInputDialogSpec` | 贴底 | 取消 + 确定 |
 | 选一个时段（时:分 → 时:分） | `TimeRangeDialogSpec` | 贴底 | 取消 + 确定；四根 `NumberPicker`（开始 时/分、结束 时/分），起止相同 / 与已有段重叠时不关窗 |
+| 选归位时间（年-月-日 时:分） | `DateTimeDialogSpec` | 贴底 | 取消 + 下一步；单组五列 `NumberPicker`（列头 年/月/日/时/分），按权重自适应宽度，默认当前分钟，换月/年夹到月末，整批归位到所选时刻 |
 | 看一张图 | `ImageDialogSpec` | 恒 `null` | 关闭 |
 | 必须读的协议 | `AgreementDialogSpec` | 恒 `null` | 不可关闭，返回键**只吞不放行** |
 

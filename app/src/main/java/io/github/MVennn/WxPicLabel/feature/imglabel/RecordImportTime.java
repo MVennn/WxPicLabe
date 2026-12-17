@@ -1,49 +1,51 @@
 package io.github.MVennn.WxPicLabel.feature.imglabel;
 
-import java.text.ParsePosition;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
-import java.util.regex.Pattern;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 
-/** 导入归位时间的纯解析与分配；本地时区解释，格式 yyyy-MM-dd HH:mm[:ss]（也接受 T 分隔）。 */
+/** 导入归位时间的纯转换与分配；日期时刻由本地滚轮逐列选择，不再解析手输文本。 */
 public final class RecordImportTime {
-    private static final Pattern SPACES = Pattern.compile("[\\s\\u3000]+");
-    private static final Pattern RANGE_SEPARATOR = Pattern.compile("\\s*(?:~|～|至|到|—)\\s*");
-    private static final String[] FORMATS = {
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd HH:mm",
-            "yyyy-MM-dd'T'HH:mm:ss",
-            "yyyy-MM-dd'T'HH:mm"
-    };
-
     private RecordImportTime() {
     }
 
-    public static final class Range {
-        public final long startMs;
-        public final long endMs;
 
-        Range(long startMs, long endMs) {
-            this.startMs = startMs;
-            this.endMs = endMs;
-        }
+    /** 滚轮选出的本地日期时刻（秒为 0）转 epoch 毫秒。 */
+    public static long toEpochMillis(int year, int month, int day, int hour, int minute) {
+        return toEpochMillis(year, month, day, hour, minute, ZoneId.systemDefault());
     }
 
-    /** 空输入沿用当前时刻；格式不合法、非正时间或结束早于开始时返回 null。 */
-    public static Range parse(String text, long nowMs) {
-        String normalized = SPACES.matcher(text == null ? "" : text).replaceAll(" ").trim()
-                .replace('\uff1a', ':');
-        if (normalized.isEmpty()) return new Range(nowMs, nowMs);
-        String[] parts = RANGE_SEPARATOR.split(normalized, -1);
-        if (parts.length < 1 || parts.length > 2) return null;
-        Long start = parsePoint(parts[0].trim());
-        Long end = parts.length == 1 ? start : parsePoint(parts[1].trim());
-        if (start == null || end == null || start <= 0 || end < start) return null;
-        return new Range(start, end);
+    static long toEpochMillis(int year, int month, int day, int hour, int minute, ZoneId zone) {
+        return LocalDateTime.of(year, month, day, hour, minute).atZone(zone).toInstant().toEpochMilli();
     }
 
-    /** 闭区间等间隔分配：首条=start、末条=end；只有一条时取 start。 */
+    /** epoch 毫秒还原成本地日期时刻，供滚轮初始化与回读。 */
+    public static LocalDateTime fromEpochMillis(long atMs) {
+        return fromEpochMillis(atMs, ZoneId.systemDefault());
+    }
+
+    static LocalDateTime fromEpochMillis(long atMs, ZoneId zone) {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(atMs), zone);
+    }
+
+    /** 当前时刻向下取整到分钟，作为滚轮默认值；不改变时区。 */
+    public static long floorToMinute(long atMs) {
+        return floorToMinute(atMs, ZoneId.systemDefault());
+    }
+
+    static long floorToMinute(long atMs, ZoneId zone) {
+        return Instant.ofEpochMilli(atMs).atZone(zone).truncatedTo(ChronoUnit.MINUTES).toInstant().toEpochMilli();
+    }
+
+    /** 指定年月实际天数，供日滚轮上限与换月时夹取。 */
+    public static int daysInMonth(int year, int month) {
+        return YearMonth.of(year, month).lengthOfMonth();
+    }
+
+
+    /** 闭区间等间隔分配：首条=start、末条=end；只有一条或起止相同时全部取 start。 */
     public static long[] distribute(long startMs, long endMs, int count) {
         if (count <= 0) return new long[0];
         long[] result = new long[count];
@@ -62,27 +64,15 @@ public final class RecordImportTime {
         return result;
     }
 
-    /** 确认弹窗里显示给用户的最终归位口径。 */
-    public static String describe(Range range) {
-        if (range == null) return "";
-        if (range.startMs == range.endMs) return format(range.startMs);
-        return format(range.startMs) + " ~ " + format(range.endMs);
-    }
-
+    /** 确认弹窗显示与回读用的本地日期时刻文案，精确到分钟。 */
     public static String format(long atMs) {
-        return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date(atMs));
+        return format(atMs, ZoneId.systemDefault());
     }
 
-    private static Long parsePoint(String value) {
-        for (String pattern : FORMATS) {
-            SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.ROOT);
-            format.setLenient(false);
-            ParsePosition pos = new ParsePosition(0);
-            Date parsed = format.parse(value, pos);
-            if (parsed != null && pos.getErrorIndex() < 0 && pos.getIndex() == value.length()) {
-                return parsed.getTime();
-            }
-        }
-        return null;
+
+    static String format(long atMs, ZoneId zone) {
+        LocalDateTime time = fromEpochMillis(atMs, zone);
+        return String.format(java.util.Locale.ROOT, "%04d-%02d-%02d %02d:%02d",
+                time.getYear(), time.getMonthValue(), time.getDayOfMonth(), time.getHour(), time.getMinute());
     }
 }

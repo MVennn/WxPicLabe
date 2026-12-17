@@ -1,5 +1,9 @@
 package io.github.MVennn.WxPicLabel.ui
 
+import androidx.compose.ui.res.stringResource
+import io.github.MVennn.WxPicLabel.R
+import java.time.LocalDateTime
+import io.github.MVennn.WxPicLabel.feature.imglabel.RecordImportTime
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -344,6 +348,68 @@ internal fun DialogBody(controller: DialogController, spec: DialogSpec) {
             }
         }
 
+        is DateTimeDialogSpec -> {
+            var picked by remember(spec) { mutableStateOf(RecordImportTime.fromEpochMillis(spec.initialMillis)) }
+            val colors = MiuixTheme.colorScheme
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = spec.title,
+                    style = MiuixTheme.textStyles.title4,
+                    color = colors.onSurfaceContainer,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                )
+                if (spec.message.isNotEmpty()) {
+                    Text(
+                        text = spec.message,
+                        color = colors.onSurfaceContainer,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                    )
+                }
+                // 单组本地日期时刻：按列权重自适应宽度，年份给更宽一列，避免四位数被截断。
+                DateTimeWheelRow(
+                    value = picked,
+                    minYear = spec.minYear,
+                    maxYear = spec.maxYear,
+                    onValueChange = { picked = it },
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    DialogButton(
+                        text = spec.cancelText,
+                        emphasized = false,
+                        onClick = { controller.dismiss() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    DialogButton(
+                        text = spec.confirmText,
+                        emphasized = true,
+                        onClick = {
+                            val pickedMs = RecordImportTime.toEpochMillis(
+                                picked.year, picked.monthValue, picked.dayOfMonth, picked.hour, picked.minute,
+                            )
+                            controller.dismiss { spec.onConfirm(pickedMs) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
         is TimeRangeDialogSpec -> {
             // 滚轮值只在本弹层里活：`remember(spec)` 保证换一次弹窗就重新取初始值，
             // 而弹层内的滑动不会被外层重组打回原值（和文本框逐字输入同一个理由）。
@@ -888,8 +954,98 @@ private fun TimeWheelGroup(
     }
 }
 
-/**
- * 单个数字滚轮（Miuix [NumberPicker]）：上下拖动、松手吸附到刻度。
+
+/** 单组本地日期时刻滚轮：年/月/日/时/分列各占一列，按 Row 权重分配宽度；换月/年自动夹到月末。 */
+@Composable
+private fun DateTimeWheelRow(
+    value: LocalDateTime,
+    minYear: Int,
+    maxYear: Int,
+    onValueChange: (LocalDateTime) -> Unit,
+) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        DateTimeWheelCell(
+            label = stringResource(R.string.record_import_time_year),
+            modifier = Modifier.weight(1.65f),
+        ) {
+            TimeWheel(
+                value = value.year - minYear,
+                range = 0..(maxYear - minYear),
+                onValueChange = { idx -> onValueChange(value.withYear(minYear + idx)) },
+                modifier = Modifier.fillMaxWidth(),
+                formatter = { idx -> (minYear + idx).toString() },
+            )
+        }
+        DateTimeWheelCell(
+            label = stringResource(R.string.record_import_time_month),
+            modifier = Modifier.weight(1f),
+        ) {
+            TimeWheel(
+                value = value.monthValue - 1,
+                range = 0..11,
+                onValueChange = { idx -> onValueChange(value.withMonth(idx + 1)) },
+                modifier = Modifier.fillMaxWidth(),
+                formatter = { idx -> (idx + 1).toString().padStart(2, '0') },
+            )
+        }
+        DateTimeWheelCell(
+            label = stringResource(R.string.record_import_time_day),
+            modifier = Modifier.weight(1f),
+        ) {
+            TimeWheel(
+                value = value.dayOfMonth - 1,
+                range = 0..(value.toLocalDate().lengthOfMonth() - 1),
+                onValueChange = { idx -> onValueChange(value.withDayOfMonth(idx + 1)) },
+                modifier = Modifier.fillMaxWidth(),
+                formatter = { idx -> (idx + 1).toString().padStart(2, '0') },
+            )
+        }
+        DateTimeWheelCell(
+            label = stringResource(R.string.record_import_time_hour),
+            modifier = Modifier.weight(1f),
+        ) {
+            TimeWheel(
+                value = value.hour,
+                range = 0..23,
+                onValueChange = { hour -> onValueChange(value.withHour(hour)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        DateTimeWheelCell(
+            label = stringResource(R.string.record_import_time_minute),
+            modifier = Modifier.weight(1f),
+        ) {
+            TimeWheel(
+                value = value.minute,
+                range = 0..59,
+                onValueChange = { minute -> onValueChange(value.withMinute(minute)) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** 每列上方固定单位标签、下方等宽滚轮，保证单位与选中的数字始终居中对齐。 */
+@Composable
+private fun DateTimeWheelCell(
+    label: String,
+    modifier: Modifier = Modifier,
+    wheel: @Composable () -> Unit,
+) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = label,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        wheel()
+    }
+}
+
+
+/** 单个数字滚轮（Miuix [NumberPicker]）：上下拖动、松手吸附到刻度。
  *
  * [NumberPicker] 的参数 `wrapAround` 打开 —— 23 点再往上滑回 0 点、59 分再往下滑回 0 分，
  * 与 iOS 闹钟一致：想把 15:30 挪到 16:00，不必先往回滑一整圈。
@@ -902,15 +1058,17 @@ private fun TimeWheel(
     value: Int,
     range: IntRange,
     onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier.width(64.dp),
+    formatter: (Int) -> String = { v -> v.toString().padStart(2, '0') },
 ) {
     NumberPicker(
         value = value,
         onValueChange = onValueChange,
         range = range,
         // 两位数补零：滚轮里是「08」不是「8」，宽度与对齐才稳定
-        label = { v -> v.toString().padStart(2, '0') },
+        label = formatter,
         visibleItemCount = 3,
         wrapAround = true,
-        modifier = Modifier.width(64.dp),
+        modifier = modifier,
     )
 }

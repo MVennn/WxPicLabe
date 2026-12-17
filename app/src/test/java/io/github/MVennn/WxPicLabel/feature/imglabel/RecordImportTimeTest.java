@@ -2,92 +2,48 @@ package io.github.MVennn.WxPicLabel.feature.imglabel;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 
 import org.junit.Test;
 
-import java.util.Calendar;
-
-/** 归位时间输入是纯本地解析：不依赖 Android，也不读取当前系统时间用于非空输入。 */
 public class RecordImportTimeTest {
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+
     @Test
-    public void blankUsesNow() {
-        RecordImportTime.Range range = RecordImportTime.parse(" \t\n\u3000 ", 123456789L);
-        assertNotNull(range);
-        assertEquals(123456789L, range.startMs);
-        assertEquals(123456789L, range.endMs);
-        RecordImportTime.Range empty = RecordImportTime.parse(null, 999L);
-        assertEquals(999L, empty.startMs);
-        assertEquals(999L, empty.endMs);
+    public void wheelFieldsConvertToLocalEpochMillis() {
+        long actual = RecordImportTime.toEpochMillis(2025, 12, 17, 9, 5, SHANGHAI);
+        long expected = LocalDateTime.of(2025, 12, 17, 9, 5).atZone(SHANGHAI).toInstant().toEpochMilli();
+        assertEquals(expected, actual);
     }
 
     @Test
-    public void singlePointUsesLocalTimeAndAcceptsOptionalSeconds() {
-        RecordImportTime.Range range = RecordImportTime.parse("2025-11-03 08:05", 0L);
-        assertNotNull(range);
-        assertEquals(local(2025, 11, 3, 8, 5, 0), range.startMs);
-        assertEquals(range.startMs, range.endMs);
-        RecordImportTime.Range withSeconds = RecordImportTime.parse("2025-11-03T08:05:09", 0L);
-        assertEquals(local(2025, 11, 3, 8, 5, 9), withSeconds.startMs);
-        assertEquals(withSeconds.startMs, withSeconds.endMs);
+    public void epochMillisRestoreSameLocalFieldsAcrossZoneAndRounding() {
+        long atMs = LocalDateTime.of(2026, 2, 28, 23, 59, 42, 123_000_000).atZone(SHANGHAI).toInstant().toEpochMilli();
+        LocalDateTime restored = RecordImportTime.fromEpochMillis(atMs, SHANGHAI);
+        assertEquals(LocalDateTime.of(2026, 2, 28, 23, 59, 42, 123_000_000), restored);
+        assertEquals(LocalDateTime.of(2026, 2, 28, 23, 59), RecordImportTime.fromEpochMillis(RecordImportTime.floorToMinute(atMs, SHANGHAI), SHANGHAI));
     }
 
     @Test
-    public void rangeAcceptsPlacementSeparatorsAndFullWidthColon() {
-        RecordImportTime.Range range = RecordImportTime.parse(
-                " 2025-11-03 08：05 ～ 2025-11-04 18:30 ", 0L);
-        assertNotNull(range);
-        assertEquals(local(2025, 11, 3, 8, 5, 0), range.startMs);
-        assertEquals(local(2025, 11, 4, 18, 30, 0), range.endMs);
-        RecordImportTime.Range viaTo = RecordImportTime.parse(
-                "2025-11-03T08:05:09 至 2025-11-03 18:30:00", 0L);
-        assertNotNull(viaTo);
-        assertEquals(local(2025, 11, 3, 8, 5, 9), viaTo.startMs);
-        assertEquals(local(2025, 11, 3, 18, 30, 0), viaTo.endMs);
-        assertNotNull(RecordImportTime.parse("2025-11-03 08:05到2025-11-03 18:30", 0L));
+    public void monthDayLimitTracksLeapYearAndMonthChange() {
+        assertEquals(29, RecordImportTime.daysInMonth(2024, 2));
+        assertEquals(28, RecordImportTime.daysInMonth(2025, 2));
+        assertEquals(30, RecordImportTime.daysInMonth(2026, 4));
     }
 
     @Test
-    public void rejectsInvalidOrReversedTimes() {
-        String[] bad = {
-                "2025-11-03",
-                "2025-02-30 09:00",
-                "2025-11-03 24:00",
-                "2025-11-03 08:05 trailing",
-                "2025-11-03 08:05 ~ 2025-11-03 08:04",
-                "2025-11-03 08:05 ~ ",
-                "~ 2025-11-03 08:05",
-                "2025-11-03 08:05 ~ 2025-11-03 18:30 ~ 2025-11-03 19:00",
-                "not-a-time"
-        };
-        for (String text : bad) assertNull(text, RecordImportTime.parse(text, 0L));
+    public void singlePickedTimeFormatShowsLocalMinutePrecision() {
+        long picked = RecordImportTime.toEpochMillis(2025, 12, 1, 9, 0, SHANGHAI);
+        assertEquals("2025-12-01 09:00", RecordImportTime.format(picked, SHANGHAI));
     }
 
     @Test
-    public void distributesInclusivelyInListedOrder() {
-        assertArrayEquals(new long[]{100L, 250L, 400L}, RecordImportTime.distribute(100L, 400L, 3));
-        assertArrayEquals(new long[]{100L, 103L, 106L, 110L}, RecordImportTime.distribute(100L, 110L, 4));
-        assertArrayEquals(new long[]{100L}, RecordImportTime.distribute(100L, 400L, 1));
-        assertArrayEquals(new long[]{100L, 100L}, RecordImportTime.distribute(100L, 100L, 2));
-        assertEquals(0, RecordImportTime.distribute(100L, 400L, 0).length);
-    }
-
-    @Test
-    public void describesSinglePointAndClosedRange() {
-        long start = local(2025, 11, 3, 8, 5, 0);
-        long end = local(2025, 11, 4, 18, 30, 0);
-        assertEquals("2025-11-03 08:05", RecordImportTime.format(start));
-        assertEquals("2025-11-03 08:05 ~ 2025-11-04 18:30",
-                RecordImportTime.describe(new RecordImportTime.Range(start, end)));
-        assertEquals("2025-11-03 08:05", RecordImportTime.describe(new RecordImportTime.Range(start, start)));
-    }
-
-    private static long local(int year, int month, int day, int hour, int minute, int second) {
-        Calendar calendar = Calendar.getInstance();
-        calendar.clear();
-        calendar.setLenient(false);
-        calendar.set(year, month - 1, day, hour, minute, second);
-        return calendar.getTimeInMillis();
+    public void distributionKeepsClosedEndpointsAndDegeneratesToSinglePoint() {
+        assertArrayEquals(new long[]{0, 3, 6, 10}, RecordImportTime.distribute(0, 10, 4));
+        assertArrayEquals(new long[]{1_000, 4_000, 7_000, 10_000}, RecordImportTime.distribute(1_000, 10_000, 4));
+        assertArrayEquals(new long[]{1_000, 1_000, 1_000}, RecordImportTime.distribute(1_000, 1_000, 3));
+        assertArrayEquals(new long[]{1_000}, RecordImportTime.distribute(1_000, 10_000, 1));
     }
 }

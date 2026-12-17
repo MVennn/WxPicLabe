@@ -251,3 +251,9 @@
 - **现象**：选择好友/群聊页打开后很久仍是旧名单或空态，界面还长时间显示「正在刷新名单…」；微信冷启动后也不自动出现名单。
 - **根因**：① `FriendExporter.read` 捕获反射、游标和读列异常后返回空/部分列表，联系人存储尚未 resolve 也返回空；模块把空列表当成功，清掉重试状态，所以「半死不活」地等下一次手动刷新。② `startFriendProbe` 没有 `mainProcess` 门控并在启动 12 秒后才试一次。③ 同步在途时 `requestFriendSync` 直接返回 false，令牌已被消费却没有排补跑。④ 选择页用 `Column.verticalScroll` 一次组合全部联系人；刷新循环收到新 `fetchedAt` 后只 `return@repeat` 不退出，仍每 700ms 在主线程重读、解析 JSON 并赋新 `Book`，触发全表反复重组直到 45 次。
 - **怎么避**：抓取失败必须抛错（或显式失败）且不得覆盖旧缓存；回传无 `Context`/失败返回 false；主进程才启动探针，1.5s 首试 + 退避重试；用单飞闸记录在途请求并在 finally 补跑；选择页必须用 `LazyColumn` 懒渲染，首读/轮询放 IO 线程，按 `fetchedAt` 变化即 `break`，缓存未变时不重新 JSON 解析。回归测试 `FriendSyncTest` 覆盖单飞闸与退避边界；日志计时看 `friends: fetched N ... in M ms`（微信 WCDB 就绪后的真实耗时仍需设备测量）。
+
+## 44. 导入归位时间滚轮：年份被截成 `2...`，标题/滚轮/按钮全贴边
+
+- **现象**：剪贴板导入弹层的「选择归位时间」标题贴顶、说明与世界无左右边距，起始/结束两组各五根滚轮挤成一团，四位数年份被截成 `2...`，没有年/月/日/时/分列头，看不出每列含义。
+- **根因**：新建弹窗分支没有沿用 `TimeRangeDialogSpec` 的 `verticalScroll + padding(20.dp, 24.dp)` 容器；五根 `NumberPicker` 用固定窄宽（年份 68dp、其余 44dp），并且只靠 `-`、`·`、`:` 猜列义，窄屏上既截字又无法对齐。
+- **怎么避**：日期时刻弹窗用 `DateTimeDialogSpec` 单组单选；内容列必须 `verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp)`，标题用 `title4`、底部 12dp。五列放在一个 `Row(fillMaxWidth)` 内用权重分宽（年列 1.65、其余各 1），每列由 `DateTimeWheelCell` 先画固定单位列头再放 `fillMaxWidth()` 的 `TimeWheel`，不再用固定窄宽和标点分隔。修改滚轮弹层后至少跑 debug 构建并对照 360dp 左右窄屏检查年份是否完整。

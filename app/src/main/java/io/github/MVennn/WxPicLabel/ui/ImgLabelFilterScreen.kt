@@ -155,7 +155,10 @@ internal fun ImgLabelFilterScreen() {
                     }
                 },
                 title = stringResource(R.string.filter_match_original),
-                summary = stringResource(R.string.filter_match_original_summary),
+                summary = stringResource(
+                    if (matchOriginal) R.string.filter_match_original_summary_on
+                    else R.string.filter_match_original_summary_off,
+                ),
             )
         }
 

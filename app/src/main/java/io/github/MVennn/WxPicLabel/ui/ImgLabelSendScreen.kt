@@ -146,6 +146,7 @@ internal fun ImgLabelSendScreen(
         Card(modifier = Modifier.cardPadding()) {
             GsSwitchPreference(
                 checked = onlySelected,
+
                 onCheckedChange = { v ->
                     ModulePreferences.edit {
                         putBoolean(ConfigKeys.IMG_LABEL_SCOPE_ONLY_SELECTED, v)
@@ -165,6 +166,7 @@ internal fun ImgLabelSendScreen(
         Card(modifier = Modifier.cardPadding()) {
             GsSwitchPreference(
                 checked = hudToast,
+
                 onCheckedChange = { v ->
                     ModulePreferences.edit { putBoolean(ConfigKeys.IMG_LABEL_PROGRESS_TOAST, v) }
                 },
@@ -172,6 +174,7 @@ internal fun ImgLabelSendScreen(
             )
             GsSwitchPreference(
                 checked = hudKeepOn,
+
                 onCheckedChange = { v ->
                     ModulePreferences.edit { putBoolean(ConfigKeys.IMG_LABEL_KEEP_SCREEN_ON, v) }
                 },
@@ -183,6 +186,7 @@ internal fun ImgLabelSendScreen(
         Card(modifier = Modifier.cardPadding()) {
             GsSwitchPreference(
                 checked = repeat,
+
                 onCheckedChange = { v ->
                     ModulePreferences.edit {
                         putBoolean(ConfigKeys.IMG_LABEL_REPEAT_COUNT, v)
@@ -207,7 +211,10 @@ internal fun ImgLabelSendScreen(
                     }
                 },
                 title = stringResource(R.string.img_label_badge_switch),
-                summary = stringResource(R.string.img_label_badge_switch_summary),
+                summary = stringResource(
+                    if (badge) R.string.img_label_badge_switch_summary_on
+                    else R.string.img_label_badge_switch_summary_off,
+                ),
             )
             // 位置只在画进图里时才有意义，关着就不占一行
             if (badge) {
