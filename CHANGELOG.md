@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 修复 8.0.81 灰度半屏页文件名开关已显示但发送不跟文件名：新增 `hookDeferredSender` 识别并接管新 `ls5.d`（DeferredPickerImgSender）路径；旧 `ls5.p#c` 接管链不会在 Deferred 路径被调用。现在对原列表逐张预计算 Draft/Badge，重置单元素 g 与原 suspend lambda 重驱动，待每张的 `m.run` 完成后恢复 Badge 并补发文件名文字（2026-12-17）。
 - 修复 微信灰度半屏“最近项目”图片选择页下文件名开关不显示、发图不带文件名（2026-12-17）：新增对独立 Activity `com.tencent.mm.plugin.picker.LocalMediaPickerUI` 的构造器挂载，与旧全屏 `AlbumPreviewUI` 各自标记、互不依赖；识别底部栏 `LocalMediaPickerSendBarView` 的 `FrameLayout` 中央容器，把文件名行作为“原图”`RelativeLayout` 的右侧子项，不再把相对布局规则交给 FrameLayout；灰度半屏页仍走 `SendImgProxyUI` → 前置协程 `gc0.a1` → `ls5.p#c`，复用既有接管/批次/成功信号钩子，`WX_TARGETS` 无需改映射。8.0.80/8.0.81 都含此页，灰度由服务端开关决定。
 - 新增 微信发送链自动重定位（2026-12-16）：未知宿主版本不再只能等人工改 `WX_TARGETS`。`DexDiscovery` 流式解析 APK 的 `classes*.dex`，用日志常量锚点 + 原型/字段结构硬校验定位批次入口、接管入口、成功信号、服务定位器与 DTO；已知版本仍先走内置表，未知版本读宿主缓存或后台扫描（按 versionCode/APK 指纹校验），部分成功只装可用项、不猜着挂载；未适配项弹 Toast，并在「设置 → 发送设置 → 版本适配 → 适配状态」只显示「微信版本 · 已适配 / N 项未适配」与「未完成项」能力列表（文件名随图发送、选图批次处理、发送完成确认、发送服务读取）；类名/方法名/DTO/来源细节不进入 UI，只留日志与 docs；排障可用 `debug.wxpiclabel.autoscan=1` 强制重扫
 - 修复 自动适配状态页标题、副标题与信息层级不合设计规范（2026-12-16）：按 `docs/DESIGN-SYSTEM.md` §7 与 `docs/NAMING.md`，分区名改为 2–5 字名词（版本适配、适配状态、未完成项），入口副标题改为「微信 8.0.81 · 已适配 / 微信 8.0.82 · 2 项未适配」状态模板（中文 ≤20 字、英文 ≤60 字符）；刷新动作删去只复述标题的说明副标题，结果用 `LENGTH_SHORT` Toast「已刷新适配状态」；卡内只放可点刷新行，结果/空态/未完成能力统一用 `CardNote`；`versionCode`、APK 指纹、`类名#方法`、DTO、内部失败原因与 SDK 术语全部移出界面，只留日志/桥接快照/开发文档

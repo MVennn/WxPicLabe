@@ -85,7 +85,7 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
 - 常规全屏页：`com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI`。灰度底部半屏页（8.0.80 与 8.0.81 都含此页，灰度只决定是否展示，不能用版本号或跨版本类差判断）：`com.tencent.mm.plugin.picker.LocalMediaPickerUI`。
 - `hookAlbumToggle` 为两个 Activity 分别挂构造器并分别 `markHooked`，类缺失时不要永久标记（loader 晚一轮加载出来还能补挂）；任一新/旧页缺失都不影响另一个。
 - 开关注入：新页的「原图」行是 `LocalMediaPickerSendBarView` 中间 `FrameLayout` 内的 wrap_content `RelativeLayout`；`AlbumMemoryToggle.inject` 发现 `bar instanceof FrameLayout` 时，把「文件名」行作为该 `RelativeLayout` 的子项，用 `RIGHT_OF 原图` + `CENTER_VERTICAL` 跟随原图行一起居中，不再把 RelativeLayout 规则交给 FrameLayout。旧页仍走 `barParams` + `applyOffset` 原逻辑。
-- 发送链：灰度页点发送后仍进入 `SendImgProxyUI`，经新前置协程 `gc0.a1` 预构建后最终调用旧的接管入口 `ls5.p#c`（拦截仍有效）；批次入口 `gc0.c1#vk`、成功信号 `ur5.y#Sj`、定位器 `dn5.n0#c` 不在本轮改动，`WX_TARGETS` 保持两版对照。`x14.d` 附加的 `key_send_accepted_callback` 等灰度 Intent 字段不改变 `tb0.k.g` 选图列表的重放协议。
+- 发送链不止 `SendImgProxyUI → gc0.a1 → ls5.p#c` 一条：8.0.81 灰度半屏页的结果进入 ChattingUI 的 `un.t0` 后，可走 `ls5.d`（`DeferredPickerImgSender`）新路径；它按 `wb0.d` 逐图走 `ac0.w.ik → jc0.m2.X → jc0.j.e` 并返回 `i9` 消息，不调用 `ls5.p#c` 或 `gc0.c1#vk`。`hookDeferredSender` 在 `ls5.d.invokeSuspend` 初始态（e==0）接管：按原列表预计算 Draft，逐张把 g 缩成单元素、重置 d/e/m 后用原挂起 lambda 重驱动；等尾部 `m.run` 信号后 `badge.restore()` + `sendLabel()`。旧 `SendImgProxyUI` 分支仍由 `WX_TARGETS` 的 `ls5.p` 接管。
 
 ## 兜底队列
 

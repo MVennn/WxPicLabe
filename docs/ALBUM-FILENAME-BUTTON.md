@@ -34,7 +34,7 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 
 界面从全屏换成带“最近项目”的半屏 Activity（资源入口 `LocalMediaPickerUI.e8`），底部栏由 `LocalMediaPickerSendBarView`（FrameLayout）承载。中央 `原图` 行不是直接挂底栏，而是底栏中间 `FrameLayout` 里的 `RelativeLayout`（`.work` 资源布局 `res/p/ery.xml`）：WeCheckBox + TextView「原图」+ 体积提示（默认 GONE），整行 width=`wrap_content`。直接按旧页方式给它的父 `FrameLayout` 传 `RelativeLayout.LayoutParams` 会丢掉 `RIGHT_OF` 规则；因此新页把「文件名」行作为这个 `RelativeLayout` 的子项，`RIGHT_OF 原图` + `CENTER_VERTICAL` + `leftMargin=12dp`，随原图行一起被居中。旧页的 `barParams` + `applyOffset` 保持不改。
 
-发送链方面，新半屏页只是换了选图/预构建：点发送后仍启动 `SendImgProxyUI`，新分支先通过 `gc0.a1` 协程预构建（其中取 `ls5.j` 里的旧 DTO），最终仍调用 `ls5.p#c` 进旧接管入口，后面的 `gc0.c1#vk` 批次入口、`ur5.y#Sj` 成功信号、`dn5.n0#c` 定位器都不需要换表。
+发送链方面，8.0.81 有两条：一条仍走 `SendImgProxyUI → gc0.a1 → ls5.p#c`（旧接管链）；另一条在 ChattingUI 的 `un.t0` 创建 `ls5.d`（`DeferredPickerImgSender`），逐张 `wb0.d` 经 `ac0.w.ik → jc0.m2.X → jc0.j.e` 发送，完全绕过 `ls5.p#c`/`gc0.c1#vk`。`hookDeferredSender` 在 `ls5.d.invokeSuspend` 初始态接管，逐张重置 g/d/e/m 重驱动原 suspend lambda，待尾部 `m.run` 后恢复 Badge 并 `sendLabel`（补发文件名）。这是「开关能显示但发图不跟随文件名」的实际断点。
 
 ## 3. 实现
 

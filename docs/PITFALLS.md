@@ -233,3 +233,9 @@
 - **现象**：微信 8.0.81 被灰度到半屏“最近项目”图片选择页后，旧全屏页底部“原图”旁本应出现的文件名勾选框不见了；发送因此按默认不带文案的路径整批发图。8.0.80 与 8.0.81 的 APK 都包含该半屏页，仅靠版本号、类是否存在或跨版本差异不能判断是否灰度到。
 - **根因**：`hookAlbumToggle` 原来只挂 `com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI` 构造器，而半屏页是独立 Activity `com.tencent.mm.plugin.picker.LocalMediaPickerUI`；同时新底部栏的“原图”行是 `LocalMediaPickerSendBarView` 中间 `FrameLayout` 内的 wrap_content `RelativeLayout`，旧 injector 直接给 `bar.addView` 传 `RelativeLayout.LayoutParams`，即使注入了也会在 `FrameLayout` 转换时丢掉 `RIGHT_OF`/居中规则。
 - **怎么避**：对新旧 Activity 分别挂构造器并分别打 hook 标记，类还没加载出来时不要提前标记；新页注入要识别 `bar instanceof FrameLayout`，把新行作为原图 `RelativeLayout` 的子项（相对“原图”TextView `RIGHT_OF` + `CENTER_VERTICAL`），随原图行一起居中，旧页保留原来的 `barParams + applyOffset`。定位灰度页要看截图资源串（“最近项目”资源 id `0x7f106e63` → `LocalMediaPickerUI.e8`）和底部栏调用链（`y14.s1.a` 的 `ery` 布局），不要做跨版本结构对比；回归需同时验证新半屏页（含右上角还原全屏）和旧全屏页的开关与发图。
+
+## 41. 开关能显示、发送却不补文件名：8.0.81 的 DeferredPickerImgSender 绕过旧接管链
+
+- **现象**：灰度半屏页已经能看到并点击「文件名」开关，但选图后点发送，图片照常发出却没有任何文件名文字跟随；旧 `ls5.p#c` 的接管/重放钩子不报错也没有效果。
+- **根因**：8.0.81 新增了一条不经 `SendImgProxyUI` 的发送路径——ChattingUI 的 `un.t0` 创建 `ls5.d`（`DeferredPickerImgSender`），按 `wb0.d` 逐图走 `ac0.w.ik → jc0.m2.X → jc0.j.e`，根本不调用 `ls5.p#c` 或 `gc0.c1#vk`。只补 UI 注入或只维护 `WX_TARGETS` 无法命中。
+- **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 就绪后 `badge.restore()` + `sendLabel()`；全组完成后恢复列表/原 Runnable。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。

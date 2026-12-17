@@ -819,6 +819,7 @@ public class WxPicLabelModule extends XposedModule {
         hookBatchEntry(cl);
         hookImageSent(cl);
         hookAlbumToggle(cl);
+        hookDeferredSender(cl);
         if (real) {
             log("hooks installed on real loader");
         }
@@ -1575,6 +1576,252 @@ public class WxPicLabelModule extends XposedModule {
      * <p>显隐跟随两道配置：总开关（feature_img_label）关 → 不注入；
      * 「仅选中的会话生效」开着且当前会话不在名单 → 不注入。
      */
+    /** 灰度半屏页返回结果后走的 DeferredPickerImgSender（8.0.81 的 ls5.d）。 */
+    private static final ThreadLocal<Boolean> DEFERRED_DRIVER = new ThreadLocal<Boolean>();
+    private static final java.util.concurrent.atomic.AtomicBoolean DEFERRED_BUSY =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    private static java.lang.reflect.Field declaredFieldOf(Object obj, String name) {
+        for (Class<?> c = obj.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Object kotlinUnitInstance() {
+        try { return Class.forName("kotlin.Unit").getField("INSTANCE").get(null); }
+        catch (Throwable t) { return null; }
+    }
+
+    private static Object coroutineSuspendedInstance(Class<?> hostClass) {
+        // 8.0.81 R8 把 Kotlin 的 CoroutineSingletons 改成了 kg6.a，唯一 SUSPENDED 哨兵在静态字段 d。
+        // ls5.d.invokeSuspend 用 if-ne v2, v3 比较；v3 正是 sget-object Lkg6/a;.d:Lkg6/a;。
+        try {
+            Class<?> c = Class.forName("kg6.a", false, hostClass.getClassLoader());
+            java.lang.reflect.Field f = c.getDeclaredField("d");
+            f.setAccessible(true);
+            Object v = f.get(null);
+            if (v != null) return v;
+        } catch (Throwable ignored) {}
+        ClassLoader[] loaders = new ClassLoader[]{hostClass.getClassLoader(), Thread.currentThread().getContextClassLoader(), ClassLoader.getSystemClassLoader()};
+        for (ClassLoader cl : loaders) {
+            try {
+                Class<?> c = Class.forName("kotlin.coroutines.intrinsics.CoroutineSingletons", false, cl);
+                Object v = c.getField("COROUTINE_SUSPENDED").get(null);
+                if (v != null) return v;
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /** 给被手动驱动的 suspend lambda 一个不回写外层 Job 的 completion，避免第一张结束就把原 Job 标记为完成。 */
+    private static Object silentContinuation(Object original, Class<?> continuationClass) throws Throwable {
+        Class<?> cc = continuationClass;
+        final Object ctx = original.getClass().getMethod("getContext").invoke(original);
+        return java.lang.reflect.Proxy.newProxyInstance(cc.getClassLoader(), new Class<?>[]{cc},
+                (proxy, method, args) -> {
+                    String n = method.getName();
+                    if (n.equals("getContext")) return ctx;
+                    if (n.equals("resumeWith")) return null;
+                    if (n.equals("toString")) return "WxPicLabelDeferredSilentContinuation";
+                    if (n.equals("hashCode")) return System.identityHashCode(proxy);
+                    if (n.equals("equals")) return args != null && args.length > 0 && proxy == args[0];
+                    return null;
+                });
+    }
+
+    /**
+     * 挂钩灰度页的新发送器 ls5.d#invokeSuspend。该协程把所有选图变成 wb0.d 请求，
+     * 逐张走 ac0.w -> jc0.m2 -> jc0.j.e，完全绕过旧的 ls5.p.c 接管链。
+     *
+     * <p>初始态（e==0）不让它整批跑，而是由后台线程每次把 g 缩成一张，
+     * 重新驱动同一个 suspend lambda，等尾部 m.run 信号后再补发文件名文字。
+     * 这保留了它自己的实名发送器（含内容 URI 取路径、转码与分组 meta），只把
+     * 批次拆开并发附言，和旧链路的行为一致。
+     */
+    private void hookDeferredSender(ClassLoader cl) {
+        String key = "deferred:" + System.identityHashCode(cl);
+        if (isHooked(key)) return;
+        try {
+            Class<?> cls = Reflect.findClass("ls5.d", cl);
+            if (cls == null) {
+                log("deferred: ls5.d not found; gray picker new sender not hooked");
+                return;
+            }
+            java.lang.reflect.Method target = null;
+            for (java.lang.reflect.Method m : cls.getDeclaredMethods()) {
+                if (m.getName().equals("invokeSuspend") && m.getParameterCount() == 1
+                        && m.getParameterTypes()[0] == Object.class) { target = m; break; }
+            }
+            if (target == null) {
+                log("deferred: ls5.d#invokeSuspend not found");
+                return;
+            }
+            target.setAccessible(true);
+            final java.lang.reflect.Method invoke = target;
+            hook(target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (Boolean.TRUE.equals(DEFERRED_DRIVER.get()) || !featureEnabled() || !memoryOn()) {
+                    return chain.proceed();
+                }
+                Object self = chain.getThisObject();
+                try {
+                    java.lang.reflect.Field sf = declaredFieldOf(self, "e");
+                    if (sf == null || !(sf.get(self) instanceof Integer)
+                            || ((Integer) sf.get(self)).intValue() != 0) {
+                        return chain.proceed();
+                    }
+                    java.lang.reflect.Field gf = declaredFieldOf(self, "g");
+                    Object gv = gf == null ? null : gf.get(self);
+                    if (!(gv instanceof java.util.List) || ((java.util.List<?>) gv).isEmpty()) {
+                        return chain.proceed();
+                    }
+                    java.lang.reflect.Field nf = declaredFieldOf(self, "n");
+                    String session = nf == null ? null : (String) nf.get(self);
+                    if (!scopeAllowed(session)) return chain.proceed();
+                    List<?> items = new ArrayList<>((java.util.List<?>) gv);
+                    if (!DEFERRED_BUSY.compareAndSet(false, true)) {
+                        log("deferred: driver busy, let wechat send this batch");
+                        return chain.proceed();
+                    }
+                    java.lang.reflect.Field df = declaredFieldOf(self, "d");
+                    java.lang.reflect.Field mf = declaredFieldOf(self, "m");
+                    Runnable originalDone = mf == null ? null : (Runnable) mf.get(self);
+                    log("deferred: take over entries=" + items.size() + " session=" + session);
+                    java.lang.reflect.Field cf = declaredFieldOf(self, "completion");
+                    Object originalCompletion = cf == null ? null : cf.get(self);
+                    if (originalCompletion != null && cf != null) {
+                        try { cf.set(self, silentContinuation(originalCompletion, cf.getType())); }
+                        catch (Throwable t) { log("deferred: cannot silence completion: " + t); originalCompletion = null; }
+                    }
+                    final Object completionForDriver = originalCompletion;
+                    Thread driver = new Thread(() -> {
+                        driveDeferredSend(self, invoke, items, originalDone, gf, sf, df, mf, cf, completionForDriver);
+                    }, "wxpiclabel-deferred");
+                    driver.setDaemon(true);
+                    driver.start();
+                    // 不返回 Unit：那样会让外层 Job 立即 Completed，后续重驱动就会报 has completed normally。
+                    Object suspended = coroutineSuspendedInstance(cls);
+                    if (suspended == null) log("deferred: COROUTINE_SUSPENDED unavailable via host loader");
+                    return suspended;
+                } catch (Throwable t) {
+                    log("deferred: intercept error " + t);
+                    return chain.proceed();
+                }
+            });
+            markHooked(key);
+            log("hooked deferred sender: ls5.d#invokeSuspend");
+        } catch (Throwable t) {
+            log("hook deferred sender failed: " + t);
+        }
+    }
+
+    private void driveDeferredSend(Object self, java.lang.reflect.Method invokeSuspend, List<?> items,
+                                   Runnable originalDone, java.lang.reflect.Field gf, java.lang.reflect.Field sf,
+                                   java.lang.reflect.Field df, java.lang.reflect.Field mf,
+                                   java.lang.reflect.Field cf, Object originalCompletion) {
+        DEFERRED_DRIVER.set(Boolean.TRUE);
+        final int total = items.size();
+        try {
+            batchTexts = new IdentityHashMap<>();
+            pendingDrafts = null;
+            curBatch = newBatchId();
+            final boolean hudToast = cfgBool(ConfigKeys.IMG_LABEL_PROGRESS_TOAST,
+                    ConfigKeys.DEFAULT_IMG_LABEL_PROGRESS_TOAST);
+            final boolean hudKeep = cfgBool(ConfigKeys.IMG_LABEL_KEEP_SCREEN_ON,
+                    ConfigKeys.DEFAULT_IMG_LABEL_KEEP_SCREEN_ON);
+            if (mainProcess) main.post(() -> UiHud.begin(appContext(), hudToast, hudKeep));
+            final long gap = longProp("gap", 0L);
+            Object originalList = gf.get(self);
+            // 与旧重放一致：先把整批 Draft 算完（重复文件名 bump 的计数在送图前就固定）。
+            List<Draft> preDrafts = new ArrayList<>(total);
+            for (Object o : items) preDrafts.add(draftFor(o));
+            for (int k = 0; k < total; k++) {
+                Object item = items.get(k);
+                int idx = k + 1;
+                Draft draft = k < preDrafts.size() ? preDrafts.get(k) : draftFor(item);
+                String label = draft == null ? null : draft.text();
+                Badge badge = null;
+                if (draft != null) {
+                    try { badge = badgeFor(item, draft); }
+                    catch (Throwable t) { log("deferred: badge #" + idx + " failed: " + t); }
+                }
+                gf.set(self, java.util.Collections.singletonList(item));
+                df.set(self, null);
+                sf.set(self, 0);
+                final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+                mf.set(self, (Runnable) done::countDown);
+                Throwable failed = null;
+                try {
+                    invokeSuspend.invoke(self, new Object[]{kotlinUnitInstance()});
+                } catch (Throwable t) { failed = t; Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t; log("deferred: launch #" + idx + " failed: " + android.util.Log.getStackTraceString(cause)); }
+                if (failed == null) {
+                    if (mainProcess) {
+                        main.post(() -> {
+                            UiHud.hold(appContext());
+                            UiHud.progress(appContext(), idx, total);
+                        });
+                    }
+                    try { if (!done.await(30, java.util.concurrent.TimeUnit.SECONDS)) failed = new RuntimeException("timeout waiting image completion"); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); failed = ie; }
+                }
+                if (failed != null) {
+                    log("deferred: image #" + idx + "/" + total + " not completed: " + failed);
+                    if (badge != null) { try { badge.restore(); } catch (Throwable t) { log("deferred: badge restore failed: " + t); } }
+                    break;
+                }
+                // 新链 m.run 只代表本地入队完成；旧链在 sent-confirmed 约 0.97s 后才补字。
+                // 这里给云上传留 1.5s 落稳窗口，避免远端先看到文字、后看到图片。
+                try { Thread.sleep(1500L); }
+                catch (InterruptedException ie) { Thread.currentThread().interrupt(); log("deferred: settle interrupted #" + idx); }
+                if (badge != null) {
+                    try { badge.restore(); } catch (Throwable t) { log("deferred: badge restore failed: " + t); }
+                    badge = null;
+                }
+                if (draft == null) {
+                    log("deferred: null draft #" + idx);
+                } else if (draft.label.isEmpty()) {
+                    log("filter: text#" + idx + " skipped by rules");
+                } else if (!sendLabel(label, idx, total)) {
+                    log("deferred: send label failed #" + idx + "/" + total);
+                } else {
+                    noteSent(draft);
+                    log("deferred: image + label done #" + idx + "/" + total);
+                }
+                sleepQuietly(gap);
+            }
+            try { gf.set(self, originalList); mf.set(self, originalDone); } catch (Throwable t) { log("deferred: restore failed " + t); }
+            if (originalDone != null) {
+                try { main.post(originalDone); } catch (Throwable t) { log("deferred: original callback failed " + t); }
+            }
+            if (cf != null) {
+                try { cf.set(self, originalCompletion); } catch (Throwable t) { log("deferred: restore completion failed " + t); }
+            }
+            if (originalCompletion != null) {
+                try {
+                    Class.forName("kotlin.coroutines.Continuation").getMethod("resumeWith", Object.class)
+                            .invoke(originalCompletion, kotlinUnitInstance());
+                } catch (Throwable t) { log("deferred: resume completion failed " + t); }
+            }
+        } catch (Throwable t) {
+            log("deferred: driver failed " + android.util.Log.getStackTraceString(t));
+        } finally {
+            if (curBatch != null) {
+                if (mainProcess) {
+                    try { main.post(UiHud::end); pushRecords("batch"); }
+                    catch (Throwable t) { log("deferred: batch cleanup failed " + t); }
+                }
+                curBatch = null;
+            }
+            DEFERRED_BUSY.set(false);
+            DEFERRED_DRIVER.remove();
+        }
+    }
+
     private void hookAlbumToggle(ClassLoader cl) {
         // 旧全屏 AlbumPreviewUI 与灰度底部半屏 LocalMediaPickerUI 是两个独立 Activity；
         // 任一缺失都不能影响另一个的开关注入。
