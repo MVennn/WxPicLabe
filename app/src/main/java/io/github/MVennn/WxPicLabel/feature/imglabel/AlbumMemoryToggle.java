@@ -296,7 +296,7 @@ public final class AlbumMemoryToggle {
             // 图标：尺寸照抄原图行的 WeImageView（26×行高）
             View srcIcon = srcRow instanceof ViewGroup ? ((ViewGroup) srcRow).getChildAt(0) : null;
             final ImageView icon = new ImageView(ctx);
-            final DotIcon drawable = new DotIcon(ctx, isOn(ctx));
+            final DotIcon drawable = new DotIcon(ctx, isOn(ctx), ringColor(srcIcon, srcText));
             icon.setImageDrawable(drawable);
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                     srcIcon != null && srcIcon.getLayoutParams() != null
@@ -441,6 +441,28 @@ public final class AlbumMemoryToggle {
 
     // ------------------------------------------------------------------ 图标
 
+    /**
+     * 取「原图」行的当前主题前景色，让自绘圆圈跟随深浅模式：
+     * 优先用原图圆圈图标的 tint，其次文字色，最后兜底旧值。
+     */
+    private static int ringColor(View srcIcon, View srcText) {
+        try {
+            if (srcIcon instanceof android.widget.ImageView) {
+                android.content.res.ColorStateList tint = ((android.widget.ImageView) srcIcon).getImageTintList();
+                if (tint != null) return tint.getDefaultColor();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (srcText instanceof android.widget.TextView) {
+                android.content.res.ColorStateList cs = ((android.widget.TextView) srcText).getTextColors();
+                if (cs != null) return cs.getDefaultColor();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0xCCFFFFFF;
+    }
+
     /** 与「原图」同款观感的圆点：未选白色圆环，已选微信绿实心 + 白色对勾。 */
     static final class DotIcon extends Drawable {
 
@@ -453,13 +475,13 @@ public final class AlbumMemoryToggle {
         private final float sizePx;
         private boolean on;
 
-        DotIcon(Context ctx, boolean on) {
+        DotIcon(Context ctx, boolean on, int ringColor) {
             this.on = on;
             float d = ctx.getResources().getDisplayMetrics().density;
             sizePx = 20f * d;
             ring.setStyle(Paint.Style.STROKE);
             ring.setStrokeWidth(1.4f * d);
-            ring.setColor(0xCCFFFFFF);
+            ring.setColor(ringColor);
             solid.setStyle(Paint.Style.FILL);
             solid.setColor(GREEN);
             tick.setStyle(Paint.Style.STROKE);

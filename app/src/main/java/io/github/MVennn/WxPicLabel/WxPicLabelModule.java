@@ -254,8 +254,10 @@ public class WxPicLabelModule extends XposedModule {
     private final AtomicBoolean replayActive = new AtomicBoolean(false);
     private volatile Method vjMethod;
     private volatile Object vjService;
-    /** 单张图「发送成功」事件计数（xm5.y#Fj）。 */
+    /** 单张图「发送成功」事件计数（xm5.y#Fj / ur5.y#Sj；后者由 SendMsgSuccessEvent 监听回调触发）。 */
     private final AtomicInteger imageSent = new AtomicInteger();
+    /** 新链只等真实发送成功事件；这里只是失败关闭的等待上限，不是固定延时。 */
+    private static final long DEFERRED_SEND_CONFIRM_TIMEOUT_MS = 180_000L;
     /**
      * 计数变化的等待闸：钩子侧 notifyAll，接管线程 wait 到有新事件为止。
      *
@@ -1772,6 +1774,7 @@ public class WxPicLabelModule extends XposedModule {
                 final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
                 mf.set(self, (Runnable) done::countDown);
                 Throwable failed = null;
+                int sentBase = imageSent.get();
                 try {
                     invokeSuspend.invoke(self, new Object[]{kotlinUnitInstance()});
                 } catch (Throwable t) { failed = t; Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t; log("deferred: launch #" + idx + " failed: " + android.util.Log.getStackTraceString(cause)); }
@@ -1791,9 +1794,19 @@ public class WxPicLabelModule extends XposedModule {
                     break;
                 }
                 // 新链 m.run 只代表本地入队完成；旧链在 sent-confirmed 约 0.97s 后才补字。
-                // 这里给云上传留 1.5s 落稳窗口，避免远端先看到文字、后看到图片。
-                try { Thread.sleep(1500L); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); log("deferred: settle interrupted #" + idx); }
+                // m.run 只说明本地发送协程结束；必须等到微信真实发送成功事件。
+                if (!io.github.MVennn.WxPicLabel.core.DeferredSendGate.await(
+                        imageSent, sentSignal, sentBase, DEFERRED_SEND_CONFIRM_TIMEOUT_MS)) {
+                    log("deferred: image#" + idx + "/" + total
+                            + " not sent-confirmed within " + DEFERRED_SEND_CONFIRM_TIMEOUT_MS
+                            + "ms; stop without label");
+                    if (badge != null) {
+                        try { badge.restore(); } catch (Throwable t) { log("deferred: badge restore failed: " + t); }
+                        badge = null;
+                    }
+                    break;
+                }
+                log("deferred: image#" + idx + "/" + total + " sent-confirmed; release label");
                 if (badge != null) {
                     try { badge.restore(); } catch (Throwable t) { log("deferred: badge restore failed: " + t); }
                     badge = null;

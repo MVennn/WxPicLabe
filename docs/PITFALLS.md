@@ -238,7 +238,7 @@
 
 - **现象**：灰度半屏页已经能看到并点击「文件名」开关，但选图后点发送，图片照常发出却没有任何文件名文字跟随；旧 `ls5.p#c` 的接管/重放钩子不报错也没有效果。
 - **根因**：8.0.81 新增了一条不经 `SendImgProxyUI` 的发送路径——ChattingUI 的 `un.t0` 创建 `ls5.d`（`DeferredPickerImgSender`），按 `wb0.d` 逐图走 `ac0.w.ik → jc0.m2.X → jc0.j.e`，根本不调用 `ls5.p#c` 或 `gc0.c1#vk`。只补 UI 注入或只维护 `WX_TARGETS` 无法命中。
-- **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 就绪后 `badge.restore()` + `sendLabel()`；全组完成后恢复列表/原 Runnable。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。
+- **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 返回只代表本地协程结束，不能作为发送成功；驱动前记下 `imageSent` 计数基线，等同一成功事件计数增长后才 `badge.restore()` + `sendLabel()`。180 秒上限只用于失败关闭：未确认就恢复徽章并停止本批，跳过余下文字且不记成功。旧链 12 秒后的兜底是历史行为，不是云端送达保证。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。
 
 ## 42. 导入发送记录后仍显示共 0 条：展示层只认已有快照，未覆盖仅微信进程可处理的动作
 
