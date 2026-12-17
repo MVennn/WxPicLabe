@@ -310,8 +310,10 @@ public final class RepeatCounter {
      * <p>三种动作都**幂等**（删一条、改名字、改次数再应用一次结果不变），
      * 所以整套动作每次重新应用一遍是安全的 —— 不需要逐条记录「哪条已应用」。
      *
-     * <p>导入动作（{@code i|批次ID|时间|内容}）是追加而非改写：同一批次只落盘一次，
-     * 成功后记 {@link #IMPORT_DONE}；后续重放只跳过，不会重复追加。
+     * <p>导入动作（旧 {@code i|批次ID|提交时间|内容}，或带历史归位时刻的
+     * {@code j|批次ID|提交时间|开始|结束|内容}）是追加而非改写：同一批次只落盘一次，
+     * 成功后记 {@link #IMPORT_DONE}；后续重放只跳过，不会重复追加。范围动作逐条取
+     * {@link RecordImport.Batch#timeAt(int)}，提交时间只用于去重，不能拿来落事件。
      *
      * <p>计数重算口径：受影响的名字取「台账里剩下的最大次数」，一条不剩就删掉计数键
      * （下一次发就是第 1 次）。其余名字不动 —— 台账有 600 条上限，
@@ -335,15 +337,16 @@ public final class RepeatCounter {
                 if (raw == null) {
                     continue;
                 }
-                if (raw.startsWith("i|")) {
+                if (RecordImport.isImportOp(raw)) {
                     RecordImport.Batch batch = RecordImport.parseOp(raw);
                     if (batch == null || !seenImports.add(batch.id)
                             || prefs.contains(IMPORT_DONE + batch.id)) {
                         continue;
                     }
-                    for (RecordImport.Entry entry : batch.entries) {
+                    for (int i = 0; i < batch.entries.size(); i++) {
+                        RecordImport.Entry entry = batch.entries.get(i);
                         nextSeq++;
-                        ed.putString(EVENT + nextSeq, batch.at + "|" + entry.n
+                        ed.putString(EVENT + nextSeq, batch.timeAt(i) + "|" + entry.n
                                 + "|i" + batch.id + "|" + entry.label);
                         if (entry.n > 0) {
                             dirty.add(entry.label);

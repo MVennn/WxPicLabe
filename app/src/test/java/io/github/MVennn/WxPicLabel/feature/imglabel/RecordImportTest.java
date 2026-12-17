@@ -2,7 +2,9 @@ package io.github.MVennn.WxPicLabel.feature.imglabel;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -133,5 +135,58 @@ public class RecordImportTest {
         }
         over.append("&b=0");
         assertNull(RecordImport.parseOp(over.toString()));
+    }
+
+    @Test
+    public void rangeOpKeepsSubmissionTimeAndDistributesHistoricalTimes() {
+        List<RecordImport.Entry> entries = RecordImport.parseText("旧|甲&= +2\n旧乙 +3\n旧丙");
+        long submittedAt = 2_000_000_000_000L;
+        long startAt = 1_600_000_000_000L;
+        long endAt = startAt + 86_400_000L;
+
+        String op = RecordImport.encodeRangeOp("old_1", submittedAt, startAt, endAt, entries);
+        assertNotNull(op);
+        assertTrue(op.startsWith("j|"));
+        assertTrue(RecordImport.isImportOp(op));
+        assertFalse(RecordImport.isImportOp("d|1"));
+
+        RecordImport.Batch batch = RecordImport.parseOp(op);
+        assertNotNull(batch);
+        assertEquals("old_1", batch.id);
+        assertEquals(submittedAt, batch.at);
+        assertEquals(3, batch.entries.size());
+        assertEquals("旧|甲&=", batch.entries.get(0).label);
+        assertEquals(2, batch.entries.get(0).n);
+        assertEquals(startAt, batch.timeAt(0));
+        assertEquals(startAt + 43_200_000L, batch.timeAt(1));
+        assertEquals(endAt, batch.timeAt(2));
+
+        // 单条仍取范围起点；旧 i| 格式没有时间数组时所有行继续沿用提交时刻。
+        RecordImport.Batch single = RecordImport.parseOp(
+                RecordImport.encodeRangeOp("old_2", submittedAt, startAt, endAt, entries.subList(0, 1)));
+        assertNotNull(single);
+        assertEquals(startAt, single.timeAt(0));
+        RecordImport.Batch legacy = RecordImport.parseOp(RecordImport.encodeOp("now", submittedAt, entries));
+        assertNotNull(legacy);
+        assertEquals(submittedAt, legacy.at);
+        assertEquals(submittedAt, legacy.timeAt(0));
+        assertEquals(submittedAt, legacy.timeAt(2));
+    }
+
+    @Test
+    public void rejectsInvalidOrMalformedRangeOps() {
+        List<RecordImport.Entry> entries = RecordImport.parseText("甲 +2");
+        long submittedAt = 2_000_000_000_000L;
+        long startAt = 1_600_000_000_000L;
+        assertNull(RecordImport.encodeRangeOp("old", 0L, startAt, startAt, entries));
+        assertNull(RecordImport.encodeRangeOp("old", submittedAt, 0L, startAt, entries));
+        assertNull(RecordImport.encodeRangeOp("old", submittedAt, startAt, startAt - 1L, entries));
+        assertNull(RecordImport.encodeRangeOp("bad id", submittedAt, startAt, startAt, entries));
+        assertNull(RecordImport.encodeRangeOp("old", submittedAt, startAt, startAt, Collections.emptyList()));
+        assertNull(RecordImport.parseOp("j|old|2000|1600|1599|a=2"));
+        assertNull(RecordImport.parseOp("j|old|2000|0|1600|a=2"));
+        assertNull(RecordImport.parseOp("j|old|x|1600|1600|a=2"));
+        assertNull(RecordImport.parseOp("j|old|2000|1600|1600|"));
+        assertNull(RecordImport.parseOp("j|old|2000|1600|1600|a=2&bad"));
     }
 }

@@ -38,6 +38,7 @@ import io.github.MVennn.WxPicLabel.app.RecordImportPreview
 import io.github.MVennn.WxPicLabel.app.RecordStore
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
 import io.github.MVennn.WxPicLabel.feature.imglabel.RecordImport
+import io.github.MVennn.WxPicLabel.feature.imglabel.RecordImportTime
 import io.github.MVennn.WxPicLabel.feature.imglabel.RepeatWindow
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -396,6 +397,12 @@ internal fun ImgLabelRecordScreen() {
     val importEmpty = stringResource(R.string.record_import_empty)
     val importTooMany = stringResource(R.string.record_import_too_many)
     val importFailed = stringResource(R.string.record_import_failed)
+    val importTimeTitle = stringResource(R.string.record_import_time_title)
+    val importTimeMessage = stringResource(R.string.record_import_time_message)
+    val importTimeHint = stringResource(R.string.record_import_time_hint)
+    val importTimeNext = stringResource(R.string.record_import_time_next)
+    val importTimeInvalid = stringResource(R.string.record_import_time_invalid)
+    val importTimeNow = stringResource(R.string.record_import_time_now)
     val clearedText = stringResource(R.string.img_label_repeat_cleared)
     val clearTitle = stringResource(R.string.img_label_repeat_clear)
     val clearMessage = stringResource(R.string.record_clear_message)
@@ -565,25 +572,52 @@ internal fun ImgLabelRecordScreen() {
             Toast.makeText(ctx, importTooMany.format(RecordImport.MAX_LINES), Toast.LENGTH_SHORT).show()
             return
         }
-        ctrl.showConfirm(
-            ConfirmDialogSpec(
-                title = importAction,
-                message = importConfirm.format(entries.size),
-                confirmText = importAction,
+        ctrl.showTextInput(
+            TextInputDialogSpec(
+                title = importTimeTitle,
+                message = importTimeMessage,
+                initial = "",
+                hint = importTimeHint,
+                confirmText = importTimeNext,
                 cancelText = cancelText,
-                onConfirm = {
-                    // 一行一条的重命名在微信进程里恢复成台账事件；+N 还原为追加次数。
-                    // 导入时间用作这批记录的时刻：它们会出现在同一分组，追加时段也据此判定。
-                    val now = System.currentTimeMillis()
-                    val id = "u" + UUID.randomUUID().toString().replace("-", "")
-                    val op = RecordImport.encodeOp(id, now, entries)
-                    if (op == null) {
-                        Toast.makeText(ctx, importFailed, Toast.LENGTH_SHORT).show()
-                    } else {
-                        ops = RecordEdits.commitAll(ctx, listOf(op))
-                        Toast.makeText(ctx, importDone.format(entries.size), Toast.LENGTH_SHORT).show()
-                        requestRefresh()
+                maxChars = 64,
+                validate = { value ->
+                    if (RecordImportTime.parse(value, System.currentTimeMillis()) == null) importTimeInvalid else null
+                },
+                onConfirm = timeConfirm@ { value ->
+                    val range = RecordImportTime.parse(value, System.currentTimeMillis())
+                    if (range == null) {
+                        Toast.makeText(ctx, importTimeInvalid, Toast.LENGTH_SHORT).show()
+                        return@timeConfirm
                     }
+                    val customTime = value.isNotBlank()
+                    val timeLabel = if (customTime) RecordImportTime.describe(range) else importTimeNow
+                    ctrl.showConfirm(
+                        ConfirmDialogSpec(
+                            title = importAction,
+                            message = importConfirm.format(entries.size, timeLabel),
+                            confirmText = importAction,
+                            cancelText = cancelText,
+                            onConfirm = {
+                                // 一行一条的重命名在微信进程里恢复成台账事件；+N 还原为追加次数。
+                                // 留空沿用原逻辑；自定义时刻/范围作为历史事件时间，提交时刻另由 op 保存。
+                                val now = System.currentTimeMillis()
+                                val id = "u" + UUID.randomUUID().toString().replace("-", "")
+                                val op = if (customTime) {
+                                    RecordImport.encodeRangeOp(id, now, range.startMs, range.endMs, entries)
+                                } else {
+                                    RecordImport.encodeOp(id, now, entries)
+                                }
+                                if (op == null) {
+                                    Toast.makeText(ctx, importFailed, Toast.LENGTH_SHORT).show()
+                                } else {
+                                    ops = RecordEdits.commitAll(ctx, listOf(op))
+                                    Toast.makeText(ctx, importDone.format(entries.size), Toast.LENGTH_SHORT).show()
+                                    requestRefresh()
+                                }
+                            },
+                        ),
+                    )
                 },
             ),
         )

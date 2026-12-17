@@ -17,6 +17,24 @@ class RecordImportPreviewTest {
     }
 
     @Test
+    fun historicalRangeUsesSubmissionTokenWindowAndKeepsPerRowTimes() {
+        val entries = RecordImport.parseText("旧甲 +2\n旧乙 +3\n旧丙")
+        val ranged = RecordImport.encodeRangeOp("old", 1_500L, 100L, 300L, entries)
+        val ops = setOf(ranged)
+
+        val events = RecordImportPreview.merge(emptyList(), ops, "1600", "1000")
+
+        assertEquals(listOf("旧甲", "旧乙", "旧丙"), events.map { it.label })
+        assertEquals(listOf(2, 3, 0), events.map { it.n })
+        assertEquals(listOf(100L, 200L, 300L), events.map { it.at })
+        assertEquals(listOf("iold", "iold", "iold"), events.map { it.batch })
+        assertTrue(RecordImportPreview.merge(emptyList(), ops, "1400", "1500").isEmpty())
+
+        val delivered = events.mapIndexed { index, ev -> ev.copy(seq = index + 8L) }
+        assertEquals(delivered, RecordImportPreview.merge(delivered, ops, "1600", "1000"))
+    }
+
+    @Test
     fun pendingBatchIsOneReadonlyEventPerLine() {
         val ops = setOf(op("first", 100L, "甲" to 2, "乙" to 0))
 

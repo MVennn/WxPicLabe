@@ -97,6 +97,42 @@ public class RepeatCounterImportTest {
         assertEquals(10L, events.get(0).seq);
     }
 
+    @Test
+    public void historicalRangeImportPersistsEachEventTimeAndReplaysOnce() {
+        MemPrefs prefs = new MemPrefs();
+        prefs.put(KEY_MIGRATED, true);
+        prefs.put(KEY_SEQ, 7L);
+        RepeatCounter counter = new RepeatCounter(prefs);
+        long submittedAt = 1700000000000L;
+        long startAt = 1600000000000L;
+        long endAt = startAt + 86_400_000L;
+        String op = RecordImport.encodeRangeOp("oldrange", submittedAt, startAt, endAt,
+                RecordImport.parseText("旧甲 +2\n旧乙 +3\n旧丙"));
+
+        assertTrue(counter.applyEdits(Collections.singleton(op)));
+        List<RepeatCounter.Event> events = counter.events();
+        assertEquals(3, events.size());
+        assertEquals(8L, events.get(0).seq);
+        assertEquals(startAt, events.get(0).at);
+        assertEquals("旧甲", events.get(0).label);
+        assertEquals(2, events.get(0).n);
+        assertEquals(9L, events.get(1).seq);
+        assertEquals(startAt + 43_200_000L, events.get(1).at);
+        assertEquals("旧乙", events.get(1).label);
+        assertEquals(3, events.get(1).n);
+        assertEquals(10L, events.get(2).seq);
+        assertEquals(endAt, events.get(2).at);
+        assertEquals("旧丙", events.get(2).label);
+        assertEquals(0, events.get(2).n);
+        assertEquals("ioldrange", events.get(2).batch);
+        assertEquals(10L, prefs.peek(KEY_SEQ));
+        assertTrue(prefs.contains(IMPORT_DONE + "oldrange"));
+
+        assertFalse(counter.applyEdits(Collections.singleton(op)));
+        assertEquals(3, counter.events().size());
+        assertEquals(10L, prefs.peek(KEY_SEQ));
+    }
+
     /** 只实现 RepeatCounter 用到的 SharedPreferences 行为，不启动 Android 运行时。 */
     private static final class MemPrefs implements SharedPreferences {
         private final LinkedHashMap<String, Object> data = new LinkedHashMap<>();

@@ -28,7 +28,7 @@ internal object RecordImportPreview {
         val appliedAtMs = appliedToken.toLongOrNull() ?: -1L
         val queuedAtMs = queuedToken.toLongOrNull() ?: Long.MAX_VALUE
         val batches = ops.asSequence()
-            .filter { it.startsWith("i|") }
+            .filter { RecordImport.isImportOp(it) }
             .mapNotNull { RecordImport.parseOp(it) }
             .filter { it.at > appliedAtMs && it.at <= queuedAtMs && BATCH_PREFIX + it.id !in delivered }
             .sortedWith(compareBy<RecordImport.Batch> { it.at }.thenBy { it.id })
@@ -36,10 +36,11 @@ internal object RecordImportPreview {
         if (batches.isEmpty()) return events
         val preview = ArrayList<RecordStore.Event>()
         for (batch in batches) {
-            for (entry in batch.entries) {
+            for ((index, entry) in batch.entries.withIndex()) {
                 preview += RecordStore.Event(
                     seq = 0L,
-                    at = batch.at,
+                    // 去重看提交时刻 at，展示与复制归位看每条历史事件时刻。
+                    at = batch.timeAt(index),
                     label = entry.label,
                     n = entry.n,
                     batch = BATCH_PREFIX + batch.id,
