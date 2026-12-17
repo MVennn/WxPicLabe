@@ -33,4 +33,25 @@ public final class ScopeGate {
         }
         return ids.contains(talker);
     }
+
+    /**
+     * 显示「文件名」开关专用口径。
+     *
+     * <p>与 {@link #allowed(boolean, Set, String)} 的唯一差别在第 3 条：
+     * 名单模式开启时若拿不到 talker，发送要放行（宁可多生效），
+     * 但开关不该显示——否则灰度半屏相册页 LocalMediaPickerUI 取不到会话，
+     * 会对「所有好友」误显文件名开关。名单为空或开关关闭时维持原行为。
+     */
+    public static boolean allowedForDisplay(boolean onlySelected, Set<String> ids, String talker) {
+        if (!onlySelected) {
+            return true;
+        }
+        if (ids == null || ids.isEmpty()) {
+            return true;
+        }
+        if (talker == null || talker.isEmpty()) {
+            return false;
+        }
+        return ids.contains(talker);
+    }
 }

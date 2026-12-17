@@ -76,9 +76,15 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 | 总开关开 + 「仅选中的会话生效」关 | 所有会话都注入 |
 | 总开关开 + 仅选中开 + 当前会话在名单 | 注入 |
 | 总开关开 + 仅选中开 + 当前会话不在名单 | 不注入（那里功能本来就不生效） |
-| 取不到会话 id（`GalleryUI_ToUser` 与 `Chat_User` 都拿不到） | 按放行处理，注入 —— 与 `ScopeGate` 口径一致 |
+| 取不到会话 id | 白名单模式下保守隐藏（不注入）；白名单关闭时放行 |
 
-会话 id 取法：先看当前选择页 Intent 的 `GalleryUI_ToUser`，再扫 `ActivityThread.mActivities` 里活着的聊天页 `Chat_User`（新旧页共用；新页取不到时落到同一兜底）；都拿不到按放行处理。
+会话 id 取法（`albumScopeAllows`）：**灰度半屏页从自身 Intent 的标准 Parcelable extra 取**，取不到时回退老全屏页的 `GalleryUI_ToUser`。
+
+灰度半屏页（8.0.81 `com.tencent.mm.plugin.picker.LocalMediaPickerUI`）自身 Intent 不含 `Chat_User`，`local_media_picker_session_token` 只是随机 token。前四版曾尝试反射 `ActivityThread.mActivities` 遍历存活聊天页 `Chat_User`（改 `getMethod`→`getDeclaredField`）、hook `cv4.x.Tj` 存缓存——真机日志证明全是错误数据源：灰度页 `talker=null` 被隐藏。反汇编确证正确来源：talker 在灰度页**自己的 Intent** 里——标准 Parcelable extra `local_media_picker_feature_arguments`（`ChattingLocalMediaPickerFeatureArguments`）的 `getToUser()` 即会话 username，显示侧与发送侧 `y14.k1` 同源。
+
+现行方案（`talkerOfGrayPicker`）：`it.setExtrasClassLoader(act.getClassLoader())`（关键，否则自定义 Parcelable 反序列化 ClassNotFound）→ `getParcelableExtra("local_media_picker_feature_arguments")` → 反射 `getToUser()` 取 talker。诊断日志 `albumScopeAllows: act=… src=grayArgs talker=… allowed=…`（Xposed 日志过滤 `WxPicLabel`）。
+
+真机验证（2026-12-17，微信 8.0.81）：名单内 `talker=hq123789kq allowed=true`（开关显示）、名单外 `talker=wxid_… allowed=false`（开关隐藏），`src=grayArgs` 确认走新数据源。注：extra key/类名/`getToUser()` 属微信内部 API，仅 3240 确证；880 该 extra 兼容性未验，老全屏页仍走旧兜底。
 
 ## 6. 验收
 

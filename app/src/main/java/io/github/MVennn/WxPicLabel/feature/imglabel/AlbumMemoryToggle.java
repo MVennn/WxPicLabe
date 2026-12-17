@@ -296,7 +296,7 @@ public final class AlbumMemoryToggle {
             // 图标：尺寸照抄原图行的 WeImageView（26×行高）
             View srcIcon = srcRow instanceof ViewGroup ? ((ViewGroup) srcRow).getChildAt(0) : null;
             final ImageView icon = new ImageView(ctx);
-            final DotIcon drawable = new DotIcon(ctx, isOn(ctx), ringColor(srcIcon, srcText));
+            final DotIcon drawable = new DotIcon(ctx, isOn(ctx), ringColor(srcIcon, srcText), originDrawable(srcIcon));
             icon.setImageDrawable(drawable);
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                     srcIcon != null && srcIcon.getLayoutParams() != null
@@ -463,6 +463,24 @@ public final class AlbumMemoryToggle {
         return 0xCCFFFFFF;
     }
 
+    /** 取「原图」复选框自身的 drawable 副本，颜色/线宽/深浅模式天然同源。 */
+    private static Drawable originDrawable(View srcIcon) {
+        try {
+            if (srcIcon instanceof android.widget.ImageView) {
+                android.widget.ImageView iv = (android.widget.ImageView) srcIcon;
+                Drawable d = iv.getDrawable();
+                if (d != null) {
+                    Drawable copy = d.mutate();
+                    android.content.res.ColorStateList tint = iv.getImageTintList();
+                    if (tint != null) copy.setTintList(tint);
+                    return copy;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /** 与「原图」同款观感的圆点：未选白色圆环，已选微信绿实心 + 白色对勾。 */
     static final class DotIcon extends Drawable {
 
@@ -473,14 +491,18 @@ public final class AlbumMemoryToggle {
         private final Path path = new Path();
         private final RectF oval = new RectF();
         private final float sizePx;
+        private final float ringStroke;
+        private final Drawable offDelegate;
         private boolean on;
 
-        DotIcon(Context ctx, boolean on, int ringColor) {
+        DotIcon(Context ctx, boolean on, int ringColor, Drawable offDelegate) {
             this.on = on;
+            this.offDelegate = offDelegate;
             float d = ctx.getResources().getDisplayMetrics().density;
-            sizePx = 20f * d;
+            sizePx = (int) (22f * d);
+            ringStroke = 1.2f * d;
             ring.setStyle(Paint.Style.STROKE);
-            ring.setStrokeWidth(1.4f * d);
+            ring.setStrokeWidth(ringStroke);
             ring.setColor(ringColor);
             solid.setStyle(Paint.Style.FILL);
             solid.setColor(GREEN);
@@ -498,12 +520,12 @@ public final class AlbumMemoryToggle {
 
         @Override
         public int getIntrinsicWidth() {
-            return (int) sizePx;
+            return offDelegate != null ? offDelegate.getIntrinsicWidth() : (int) sizePx;
         }
 
         @Override
         public int getIntrinsicHeight() {
-            return (int) sizePx;
+            return offDelegate != null ? offDelegate.getIntrinsicHeight() : (int) sizePx;
         }
 
         @Override
@@ -511,7 +533,15 @@ public final class AlbumMemoryToggle {
             RectF r = bounds();
             float cx = r.centerX();
             float cy = r.centerY();
-            float radius = sizePx / 2f - 1f;
+            // 按实际 bounds 计算半径并给描边留空间，避免被放大/截断
+            float radius = Math.min(r.width(), r.height()) / 2f - ringStroke / 2f - 1f;
+            if (radius <= 0f) return;
+            if (!on && offDelegate != null) {
+                // 直接复用「原图」复选框的 drawable：颜色、线宽、深浅模式天然一致
+                offDelegate.setBounds(getBounds());
+                offDelegate.draw(c);
+                return;
+            }
             if (on) {
                 c.drawCircle(cx, cy, radius, solid);
                 path.reset();
@@ -566,12 +596,14 @@ public final class AlbumMemoryToggle {
     private static volatile Method currentActivityThread;
     private static volatile Field activitiesField;
 
-    /** ActivityClientRecord 取 getActivity 的按类缓存；查不到记哨兵，别每次逐条抛异常。 */
-    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Object> ACTIVITY_GETTERS =
+    /** ActivityClientRecord 取 activity 字段的按类缓存；查不到记哨兵，别每次逐条抛异常。
+     *  AOSP ActivityClientRecord 只有包私有字段 activity，没有 public getActivity()；
+     *  旧实现用 getMethod("getActivity") 必然抛异常被吞，导致灰度相册页取不到 talker。 */
+    private static final java.util.concurrent.ConcurrentHashMap<Class<?>, Object> ACTIVITY_FIELDS =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** 哨兵：这一类没有可用的 {@code getActivity()}。 */
-    private static final Object NO_GETTER = new Object();
+    /** 哨兵：这一类没有可用的 activity 字段。 */
+    private static final Object NO_FIELD = new Object();
 
     /** 扫 ActivityThread.mActivities：还活着的聊天页 Intent 里带 Chat_User。 */
     private static String chatTalkerFromActivities() {
@@ -600,19 +632,31 @@ public final class AlbumMemoryToggle {
                 }
                 try {
                     Class<?> recClass = rec.getClass();
-                    Object cached = ACTIVITY_GETTERS.get(recClass);
+                    Object cached = ACTIVITY_FIELDS.get(recClass);
                     if (cached == null) {
+                        // ActivityClientRecord 没有 public getActivity()，只有包私有 activity 字段：
+                        // 沿继承链找 declared field 并 setAccessible，才能拿到存活的 Activity。
+                        Field found = null;
                         try {
-                            cached = recClass.getMethod("getActivity");
+                            Class<?> c = recClass;
+                            while (c != null && found == null) {
+                                try {
+                                    found = c.getDeclaredField("activity");
+                                    found.setAccessible(true);
+                                } catch (NoSuchFieldException e) {
+                                    c = c.getSuperclass();
+                                }
+                            }
                         } catch (Throwable t) {
-                            cached = NO_GETTER;
+                            found = null;
                         }
-                        ACTIVITY_GETTERS.put(recClass, cached);
+                        cached = (found != null) ? found : NO_FIELD;
+                        ACTIVITY_FIELDS.put(recClass, cached);
                     }
-                    if (cached == NO_GETTER) {
+                    if (cached == NO_FIELD) {
                         continue;
                     }
-                    Object a = ((Method) cached).invoke(rec);
+                    Object a = ((Field) cached).get(rec);
                     if (!(a instanceof Activity)) {
                         continue;
                     }

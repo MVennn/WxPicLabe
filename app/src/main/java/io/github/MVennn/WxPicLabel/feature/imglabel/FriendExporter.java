@@ -111,28 +111,36 @@ public final class FriendExporter {
 
     private static Object contactStorage(ClassLoader cl, Logger log) {
         Class<?> h2 = Reflect.findClass("com.tencent.mm.plugin.messenger.foundation.h2", cl);
+        // 880: 服务 key 是 gp3.c4；881(3240): gp3.c4 已移除，h2 自身（父类 dn5.w）作 key。
         Class<?> iface = Reflect.findClass("gp3.c4", cl);
         Object svc = null;
         if (iface != null) {
-            svc = locate(iface, cl);
+            svc = locate(iface, cl, "fi5.n0");
         }
         if (svc == null && h2 != null) {
-            svc = locate(h2, cl);
+            svc = locate(h2, cl, "fi5.n0");   // 880 回退：h2 直接当 key
+            if (svc == null) {
+                svc = locate(h2, cl, "dn5.n0"); // 881：定位器类 fi5.n0 → dn5.n0
+            }
         }
         if (svc == null) {
-            log.log("friends: contact storage service not resolved");
+            log.log("friends: contact storage service not resolved (try gp3.c4/h2 key, fi5.n0/dn5.n0 locator)");
             return null;
         }
+        // getter：880 是 h2#Fj，881 已改名 h2#Sj；两者都探测。
         Object stg = Reflect.invoke(svc, Reflect.findMethod(svc.getClass(), "Fj"));
         if (stg == null) {
-            log.log("friends: h2#Fj returned null");
+            stg = Reflect.invoke(svc, Reflect.findMethod(svc.getClass(), "Sj"));
+        }
+        if (stg == null) {
+            log.log("friends: h2#Fj/Sj returned null");
         }
         return stg;
     }
 
-    /** 微信自己的服务定位器 {@code fi5.n0#c(Class)}。 */
-    private static Object locate(Class<?> key, ClassLoader cl) {
-        Class<?> n0 = Reflect.findClass("fi5.n0", cl);
+    /** 微信自己的服务定位器 {@code <locator>#c(Class)}。locator 随版本从 fi5.n0 漂移到 dn5.n0。 */
+    private static Object locate(Class<?> key, ClassLoader cl, String locator) {
+        Class<?> n0 = Reflect.findClass(locator, cl);
         if (n0 == null) {
             return null;
         }

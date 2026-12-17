@@ -272,6 +272,10 @@ public class WxPicLabelModule extends XposedModule {
 
     /** 最近一次发送的会话 id（接管与兜底共用，白名单判定要用）。 */
     private volatile String lastTalker;
+    /** 最近进入的聊天页会话 id：hook ChattingUI.onCreate 用标准 API 从自身 Intent 读 Chat_User 捕获。
+     *  灰度相册 LocalMediaPickerUI 从聊天页拉起、自身 Intent 只有 session token，显示开关判定改读这个缓存；
+     *  取代原先反射 ActivityThread.mActivities 的做法（后者在高版本 Android 上因隐藏 API 限制取不到存活聊天页）。 */
+    private volatile String lastChatTalker;
     /** 已处理过的「刷新好友名单」令牌，轮询里比对。 */
     private volatile String lastScopeRefresh;
 
@@ -836,6 +840,7 @@ public class WxPicLabelModule extends XposedModule {
         hookTakeover(cl);
         hookBatchEntry(cl);
         hookImageSent(cl);
+        hookChatTalkerCapture(cl);
         hookAlbumToggle(cl);
         hookDeferredSender(cl);
         if (real) {
@@ -1851,6 +1856,83 @@ public class WxPicLabelModule extends XposedModule {
         }
     }
 
+    /**
+     * Hook 进入聊天页的入口，把当前会话 talker 存进 {@link #lastChatTalker}。
+     * 灰度相册 LocalMediaPickerUI 从聊天页拉起、自身 Intent 只有 session token，
+     * 显示判定改读这个缓存，彻底绕开反射 ActivityThread.mActivities 的隐藏字段
+     * （该反射在高版本 Android 上取不到存活聊天页，前两版修复因此失效）。
+     *
+     * <p>权威写入点：cv4.x.Tj(String,Context) 第一个参数就是 talker，
+     * 内部 putExtra("Chat_User", v4) 后拉起 ChattingUI（8.0.81/3240）。
+     * 8.0.80/3220 无此类，回退到 hook ChattingUI 构造器读自身 Intent。
+     */
+    private void hookChatTalkerCapture(ClassLoader cl) {
+        String key = "chatTalkerCapture:" + System.identityHashCode(cl);
+        if (isHooked(key)) return;
+        boolean hooked = false;
+        // 8.0.81：hook 入口方法，第一个参数即 talker（最可靠）
+        try {
+            Class<?> cls = Reflect.findClass("cv4.x", cl);
+            if (cls != null) {
+                java.lang.reflect.Method m = Reflect.findMethod(cls, "Tj", String.class, Context.class);
+                if (m != null) {
+                    hook(m).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                try {
+                                    Object a0 = chain.getArg(0);
+                                    if (a0 instanceof String && !((String) a0).isEmpty()) {
+                                        lastChatTalker = (String) a0;
+                                        log("talkerCapture: cv4.x.Tj talker=" + a0);
+                                    }
+                                } catch (Throwable t) {
+                                    log("talkerCapture: cv4 hook failed: " + t);
+                                }
+                                return chain.proceed();
+                            });
+                    hooked = true;
+                    log("hooked talker capture: cv4.x.Tj");
+                }
+            }
+        } catch (Throwable t) {
+            log("talkerCapture: cv4.x.Tj failed: " + t);
+        }
+        // 8.0.80 / 兜底：hook ChattingUI 构造器，Activity 构造时读自身 Intent 的 Chat_User
+        if (!hooked) {
+            String[] chatClasses = {
+                    "com.tencent.mm.ui.chatting.ChattingUI",
+                    "com.tencent.mm.ui.chatting.ChattingUIFragment"
+            };
+            for (String chatClass : chatClasses) {
+                try {
+                    Class<?> cls = Reflect.findClass(chatClass, cl);
+                    if (cls == null) continue;
+                    for (java.lang.reflect.Constructor<?> c : cls.getDeclaredConstructors()) {
+                        try {
+                            c.setAccessible(true);
+                            hook(c).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                    .intercept(chain -> {
+                                        Object ret = chain.proceed();
+                                        try {
+                                            Object self = chain.getThisObject();
+                                            if (self instanceof Activity) {
+                                                Intent it = ((Activity) self).getIntent();
+                                                String t = it == null ? null : it.getStringExtra("Chat_User");
+                                                if (t != null && !t.isEmpty()) lastChatTalker = t;
+                                            }
+                                        } catch (Throwable ignored) { }
+                                        return ret;
+                                    });
+                            hooked = true;
+                            log("hooked talker capture fallback: " + chatClass);
+                        } catch (Throwable ignored) { }
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+        log("talkerCapture: hooked=" + hooked);
+        markHooked(key);
+    }
+
     private void hookAlbumToggle(ClassLoader cl) {
         // 旧全屏 AlbumPreviewUI 与灰度底部半屏 LocalMediaPickerUI 是两个独立 Activity；
         // 任一缺失都不能影响另一个的开关注入。
@@ -1924,9 +2006,50 @@ public class WxPicLabelModule extends XposedModule {
         main.postDelayed(task[0], 300L);
     }
 
-    /** 相册页对应的会话是否在发送范围里；talker 取不到时按放行处理（与 ScopeGate 口径一致）。 */
+    /**
+     * 灰度半屏相册 LocalMediaPickerUI 从自身 Intent 取会话 talker（显示侧/发送侧同源）。
+     *
+     * <p>8.0.81 反汇编确证：talker 不在 session token 里，而在标准 Parcelable extra
+     * {@code local_media_picker_feature_arguments}（ChattingLocalMediaPickerFeatureArguments）
+     * 的 {@code getToUser()}，值即会话 username。UI 与发送侧 y14.k1 读的是同一对象。
+     * 必须先 setExtrasClassLoader，否则自定义 Parcelable 反序列化会 ClassNotFound。
+     */
+    private String talkerOfGrayPicker(Activity act) {
+        if (act == null) return null;
+        try {
+            Intent it = act.getIntent();
+            if (it == null) return null;
+            it.setExtrasClassLoader(act.getClassLoader());
+            android.os.Parcelable p = it.getParcelableExtra("local_media_picker_feature_arguments");
+            if (p == null) return null;
+            Object toUser = p.getClass().getMethod("getToUser").invoke(p);
+            if (toUser instanceof String && !((String) toUser).isEmpty()) {
+                return (String) toUser;
+            }
+        } catch (Throwable t) {
+            log("talkerOfGrayPicker: failed " + t);
+        }
+        return null;
+    }
+
+    /**
+     * 相册页对应的会话是否在发送范围里（决定「文件名」开关显不显示）。
+     * 显示口径 {@code scopeAllowed(talker, true)}：白名单开启但 talker 取不到时保守隐藏。
+     */
     private boolean albumScopeAllows(Activity act) {
-        return scopeAllowed(AlbumMemoryToggle.talkerOfAlbum(act));
+        // 灰度半屏页：talker 在自身 Intent 的 Parcelable extra（新数据源，权威）；
+        // 老全屏相册页 AlbumPreviewUI：仍靠 GalleryUI_ToUser（talkerOfAlbum）。
+        String talker = talkerOfGrayPicker(act);
+        String source = "grayArgs";
+        if (talker == null || talker.isEmpty()) {
+            talker = AlbumMemoryToggle.talkerOfAlbum(act);
+            source = "album";
+        }
+        boolean allowed = scopeAllowed(talker, true);
+        String actName = act == null ? "null" : act.getClass().getName();
+        log("albumScopeAllows: act=" + actName + " src=" + source + " talker=" + talker
+                + " allowed=" + allowed);
+        return allowed;
     }
 
     /** 「记忆」勾选框是否勾着；上下文拿不到时按勾选处理（宁可多生效，不可整体失效）。 */
@@ -2332,6 +2455,15 @@ public class WxPicLabelModule extends XposedModule {
 
     /** 会话白名单判定（规则见 ScopeGate）。 */
     private boolean scopeAllowed(String talker) {
+        return scopeAllowed(talker, false);
+    }
+
+    /**
+     * @param hideWhenUnknown true=显示「文件名」开关的口径：白名单开启但取不到会话时保守隐藏，
+     *                        避免灰度半屏相册页 LocalMediaPickerUI 拿不到 talker 时对所有好友误显；
+     *                        false=发送拦截口径，取不到 talker 时按放行（由后续真实 talker 兜底拦截）。
+     */
+    private boolean scopeAllowed(String talker, boolean hideWhenUnknown) {
         // 只取一次句柄：改前 cfgBool 与 cfgStringSet 各过一次 TTL，两个键可能落在
         // 前后两份快照上——开关刚打开、名单还是旧的那份，读过的人只会以为「白名单没生效」。
         SharedPreferences p = cfgPrefs();
@@ -2344,10 +2476,12 @@ public class WxPicLabelModule extends XposedModule {
         } catch (Throwable t) {
             only = ConfigKeys.DEFAULT_IMG_LABEL_SCOPE_ONLY_SELECTED;
         }
-        if (!only) {
-            return true;
+        java.util.Set<String> ids = cfgStringSet(ConfigKeys.IMG_LABEL_SCOPE_IDS);
+        if (hideWhenUnknown) {
+            // 显示开关：白名单生效但取不到会话时保守隐藏，避免灰度半屏页对所有好友误显。
+            return ScopeGate.allowedForDisplay(only, ids, talker);
         }
-        return ScopeGate.allowed(true, cfgStringSet(ConfigKeys.IMG_LABEL_SCOPE_IDS), talker);
+        return ScopeGate.allowed(only, ids, talker);
     }
 
     /**
