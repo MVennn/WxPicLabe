@@ -355,6 +355,14 @@
     <string name="record_group_delete_action">删除整段</string>
     <string name="record_group_copy">复制</string>
     <string name="record_group_copied">已复制 %1$d 条重命名</string>
+    <string name="record_group_delete_syncing">导入记录正在同步，请稍后再删除</string>
+    <string name="record_import_action">从剪贴板导入</string>
+    <string name="record_import_summary">粘贴复制出的重命名，一行一条；行尾的 +2、+3 等追加次数会一并保留</string>
+    <string name="record_import_confirm">将导入 %1$d 条重命名到现有记录末尾，并保留有效的 +N 追加次数。</string>
+    <string name="record_import_done">已导入 %1$d 条重命名</string>
+    <string name="record_import_empty">剪贴板里没有可导入的重命名</string>
+    <string name="record_import_too_many">一次最多导入 %1$d 条重命名</string>
+    <string name="record_import_failed">导入内容过长或格式异常，未导入</string>
     <string name="record_group_deleted">已删除这一段的 %1$d 条记录</string>
     <string name="record_group_delete_none">这一段是旧版聚合记录，只有汇总表没有逐条明细，所以删不了单条。要清掉全部可以走「清空发送记录」。</string>
     <string name="record_delete_title">删除这条记录？</string>

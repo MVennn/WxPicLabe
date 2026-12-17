@@ -239,3 +239,9 @@
 - **现象**：灰度半屏页已经能看到并点击「文件名」开关，但选图后点发送，图片照常发出却没有任何文件名文字跟随；旧 `ls5.p#c` 的接管/重放钩子不报错也没有效果。
 - **根因**：8.0.81 新增了一条不经 `SendImgProxyUI` 的发送路径——ChattingUI 的 `un.t0` 创建 `ls5.d`（`DeferredPickerImgSender`），按 `wb0.d` 逐图走 `ac0.w.ik → jc0.m2.X → jc0.j.e`，根本不调用 `ls5.p#c` 或 `gc0.c1#vk`。只补 UI 注入或只维护 `WX_TARGETS` 无法命中。
 - **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 就绪后 `badge.restore()` + `sendLabel()`；全组完成后恢复列表/原 Runnable。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。
+
+## 42. 导入发送记录后仍显示共 0 条：展示层只认已有快照，未覆盖仅微信进程可处理的动作
+
+- **现象**：从剪贴板导入后返回发送记录页，页面仍显示「共 0 条记录」，也没有导入的时间分组；实际导入动作已写入编辑队列。
+- **根因**：`RecordEdits.apply` 只本地计算 `d|`、`l|`、`n|`，导入 `i|` 的第二个字段是批次 ID 而不是序号，会被直接跳过；导入事件只有等微信进程 `RepeatCounter.applyEdits` 落到事件台账、回传 `RECORD_DUMP` 后才出现在 `book.events`，页面每 6 秒轮询，回传前展示层为空。若直接给预览行填正序号，还会被当成可编辑的真实记录，长按删除会发出无对应事件的 `d|`；若只按“快照里没有该批次”预览，已导入后被删的旧批次会因队列里仍留有 `i|` 而在下一次普通编辑时复活。
+- **怎么避**：展示层新增 `RecordImportPreview.merge`：仅当本页最新编辑令牌未被快照 `edited` 确认时，把批次时间严格晚于已应用令牌且不晚于当前队列令牌的 `i|` 合成为 `seq=0`、`at=导入时刻`、`batch=i批次ID` 的只读行，保留 label 与累计次数，立即并入 `live` 供总数、搜索和分组共同使用；快照已含同批次则不再合成，到达后由真实记录替换。`EventGroup.pendingImport` 避免套用旧版只读提示；分组删除在同步期间只 Toast 提醒稍后再试，复制仍可用。回归测试 `RecordImportPreviewTest` 覆盖空/相同令牌、一行一条、快照去重、多批时间序、坏动作忽略、旧导入不复活与晚于已应用令牌仍预览。

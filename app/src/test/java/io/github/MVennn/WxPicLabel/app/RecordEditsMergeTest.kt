@@ -46,4 +46,14 @@ class RecordEditsMergeTest {
         )
         assertEquals(setOf("l|1|甲", "d|2"), merged)
     }
+
+    @Test
+    fun importBatchesUseBatchIdAsTheirKey() {
+        val merged = RecordEdits.merge(
+            current = listOf("i|u1|10|甲=2", "l|1|旧"),
+            incoming = listOf("i|u1|11|甲=3", "i|u2|11|乙=2"),
+        )
+        // 同一批重存只留最新内容；另一批及其它普通动作不能互相覆盖。
+        assertEquals(setOf("i|u1|11|甲=3", "i|u2|11|乙=2", "l|1|旧"), merged)
+    }
 }

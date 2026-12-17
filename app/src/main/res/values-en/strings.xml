@@ -348,6 +348,14 @@
     <string name="record_group_delete_action">Delete range</string>
     <string name="record_group_copy">Copy</string>
     <string name="record_group_copied">Copied %1$d renamed labels</string>
+    <string name="record_group_delete_syncing">Imported records are still syncing. Delete again in a moment.</string>
+    <string name="record_import_action">Import from clipboard</string>
+    <string name="record_import_summary">Paste copied labels, one per line; trailing repeat counts such as +2 or +3 are kept</string>
+    <string name="record_import_confirm">Add %1$d labels to the end of the existing records, keeping valid +N repeat counts?</string>
+    <string name="record_import_done">Imported %1$d labels</string>
+    <string name="record_import_empty">No labels to import from the clipboard</string>
+    <string name="record_import_too_many">You can import up to %1$d labels at a time</string>
+    <string name="record_import_failed">Could not import: the content is too long or malformed</string>
     <string name="record_group_deleted">Deleted %1$d records in this range</string>
     <string name="record_group_delete_none">This range is a legacy aggregate record with no per-event detail, so single entries can not be removed. To wipe everything, use "Clear send history".</string>
     <string name="record_delete_title">Delete this record?</string>

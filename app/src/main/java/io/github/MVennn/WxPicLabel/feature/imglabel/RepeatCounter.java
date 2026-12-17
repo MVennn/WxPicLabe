@@ -71,6 +71,9 @@ public final class RepeatCounter {
     /** 最近一次应用的手工修改令牌（回传给模块 App 做「已生效」判据）。 */
     private static final String KEY_EDITS = "__edits";
 
+    /** 已落盘的导入批次前缀；清空记录时也保留，避免 App 重放旧导入动作时重复追加。 */
+    private static final String IMPORT_DONE = "__import_done:";
+
     /** 迁移出来的事件用这个批次名，界面上单独显示成「旧记录」。 */
     public static final String BATCH_MIGRATED = "m";
 
@@ -307,6 +310,9 @@ public final class RepeatCounter {
      * <p>三种动作都**幂等**（删一条、改名字、改次数再应用一次结果不变），
      * 所以整套动作每次重新应用一遍是安全的 —— 不需要逐条记录「哪条已应用」。
      *
+     * <p>导入动作（{@code i|批次ID|时间|内容}）是追加而非改写：同一批次只落盘一次，
+     * 成功后记 {@link #IMPORT_DONE}；后续重放只跳过，不会重复追加。
+     *
      * <p>计数重算口径：受影响的名字取「台账里剩下的最大次数」，一条不剩就删掉计数键
      * （下一次发就是第 1 次）。其余名字不动 —— 台账有 600 条上限，
      * 全量重算会让早被淘汰的老名字突然归零。
@@ -322,8 +328,31 @@ public final class RepeatCounter {
             Set<String> dirty = new HashSet<>();
             SharedPreferences.Editor ed = prefs.edit();
             boolean changed = false;
+            boolean imported = false;
+            long nextSeq = longOf(KEY_SEQ, 0L);
+            Set<String> seenImports = new HashSet<>();
             for (String raw : ops) {
                 if (raw == null) {
+                    continue;
+                }
+                if (raw.startsWith("i|")) {
+                    RecordImport.Batch batch = RecordImport.parseOp(raw);
+                    if (batch == null || !seenImports.add(batch.id)
+                            || prefs.contains(IMPORT_DONE + batch.id)) {
+                        continue;
+                    }
+                    for (RecordImport.Entry entry : batch.entries) {
+                        nextSeq++;
+                        ed.putString(EVENT + nextSeq, batch.at + "|" + entry.n
+                                + "|i" + batch.id + "|" + entry.label);
+                        if (entry.n > 0) {
+                            dirty.add(entry.label);
+                        }
+                    }
+                    ed.putLong(KEY_SEQ, nextSeq);
+                    ed.putBoolean(IMPORT_DONE + batch.id, true);
+                    imported = true;
+                    changed = true;
                     continue;
                 }
                 String[] p = raw.split("\\|", 3);
@@ -366,6 +395,10 @@ public final class RepeatCounter {
                 return false;
             }
             ed.apply();
+            if (imported) {
+                EVENT_COUNT.set(-1);
+                trimEventsIfNeeded();
+            }
             rebuildCounters(dirty);
             return true;
         } catch (Throwable t) {
@@ -494,6 +527,9 @@ public final class RepeatCounter {
      * 被重新应用一遍，正好删掉 / 改掉同号的新事件 —— 用户看到的是「刚发的记录莫名消失」。
      * 留着 seq 后，新事件序号恒大于历史动作里的序号，旧动作集自然伤不到它们
      * （{@link #applyEdits} 找不到对应键就跳过）。
+     *
+     * <p>导入完成标记同样保留：导入是按批次幂等追加，不靠 seq 避让；若清空后 App 还重放
+     * 旧导入动作，没有标记就会把已清掉的记录重新导入。
      */
     private boolean applyResetIfNeeded(String resetToken) {
         String wanted = resetToken == null ? "" : resetToken;
@@ -503,11 +539,20 @@ public final class RepeatCounter {
         }
         // 先取再清：clear() 会把 __seq 一并抹掉
         long seq = longOf(KEY_SEQ, 0L);
-        prefs.edit()
+        Set<String> importMarks = new HashSet<>();
+        for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+            if (e.getKey().startsWith(IMPORT_DONE)) {
+                importMarks.add(e.getKey());
+            }
+        }
+        SharedPreferences.Editor ed = prefs.edit()
                 .clear()
                 .putString(KEY_RESET, wanted)
-                .putLong(KEY_SEQ, seq)
-                .apply();
+                .putLong(KEY_SEQ, seq);
+        for (String key : importMarks) {
+            ed.putBoolean(key, true);
+        }
+        ed.apply();
         // 台账刚被整体清空，条数从此归零（不用等下一次全扫）
         EVENT_COUNT.set(0);
         return true;

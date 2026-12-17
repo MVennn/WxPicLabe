@@ -34,13 +34,16 @@ import io.github.MVennn.WxPicLabel.R
 import io.github.MVennn.WxPicLabel.app.ModulePreferences
 import io.github.MVennn.WxPicLabel.app.RecordCopy
 import io.github.MVennn.WxPicLabel.app.RecordEdits
+import io.github.MVennn.WxPicLabel.app.RecordImportPreview
 import io.github.MVennn.WxPicLabel.app.RecordStore
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
+import io.github.MVennn.WxPicLabel.feature.imglabel.RecordImport
 import io.github.MVennn.WxPicLabel.feature.imglabel.RepeatWindow
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -67,6 +70,7 @@ private class EventGroup(
     val endMs: Long,
     val migrated: Boolean,
     val events: List<RecordStore.Event>,
+    val pendingImport: Boolean,
 )
 
 /** 今天零点（本地时区） */
@@ -117,13 +121,17 @@ private fun groupEvents(events: List<RecordStore.Event>): List<EventGroup> {
         var start = Long.MAX_VALUE
         var end = Long.MIN_VALUE
         var migrated = true
+        var pendingImport = false
         for (ev in list) {
             if (ev.at < start) start = ev.at
             if (ev.at > end) end = ev.at
+            // 导入预览只有本页提交、微信端尚未回传的快照：一行一条、seq=0，不能走旧版只读提示或删除。
+            if (ev.seq <= 0L && ev.batch.startsWith(RecordImportPreview.BATCH_PREFIX)) pendingImport = true
             // 只要有一条是真台账，整组就算可编辑的真记录
             if (ev.seq > 0L && ev.batch != RecordStore.BATCH_MIGRATED) migrated = false
         }
-        out.add(EventGroup(key, start, end, migrated, list))
+        if (pendingImport) migrated = false
+        out.add(EventGroup(key, start, end, migrated, list, pendingImport))
     }
     out.sortWith(compareByDescending { it.endMs })
     return out
@@ -380,6 +388,14 @@ internal fun ImgLabelRecordScreen() {
     val groupDeleteNone = stringResource(R.string.record_group_delete_none)
     val groupCopyAction = stringResource(R.string.record_group_copy)
     val groupCopied = stringResource(R.string.record_group_copied)
+    val groupDeleteSyncing = stringResource(R.string.record_group_delete_syncing)
+    val importAction = stringResource(R.string.record_import_action)
+    val importSummary = stringResource(R.string.record_import_summary)
+    val importConfirm = stringResource(R.string.record_import_confirm)
+    val importDone = stringResource(R.string.record_import_done)
+    val importEmpty = stringResource(R.string.record_import_empty)
+    val importTooMany = stringResource(R.string.record_import_too_many)
+    val importFailed = stringResource(R.string.record_import_failed)
     val clearedText = stringResource(R.string.img_label_repeat_cleared)
     val clearTitle = stringResource(R.string.img_label_repeat_clear)
     val clearMessage = stringResource(R.string.record_clear_message)
@@ -394,7 +410,18 @@ internal fun ImgLabelRecordScreen() {
     )
 
     // ---- 数据：先套动作（乐观），再筛选，最后按批分组
-    val live = remember(book, ops) { RecordEdits.apply(book.events, ops) }
+    // 本页刚提交的最新 token：微信端尚未在快照的 edited 中确认前，先把这批导入预览画出来。
+    val queuedEditsToken = remember(ops) {
+        ModulePreferences.getString(ConfigKeys.IMG_LABEL_RECORD_EDITS_TOKEN, "")
+    }
+    val live = remember(book, ops, queuedEditsToken) {
+        RecordImportPreview.merge(
+            RecordEdits.apply(book.events, ops),
+            ops,
+            queuedEditsToken,
+            book.edited,
+        )
+    }
     val now = remember(book.at, tick) { System.currentTimeMillis() }
     // rangeFloor 内部要取 Calendar（算今天零点）：档位与 now 不变时没必要每次重组重算
     val floor = remember(range, now) { rangeFloor(range, now) }
@@ -461,6 +488,10 @@ internal fun ImgLabelRecordScreen() {
         val ctrl = dialogs ?: return
         val deletable = g.events.filter { it.editable }
         fun askDelete() {
+            if (g.pendingImport) {
+                Toast.makeText(ctx, groupDeleteSyncing, Toast.LENGTH_SHORT).show()
+                return
+            }
             if (deletable.isEmpty()) {
                 ctrl.showConfirm(
                     ConfirmDialogSpec(
@@ -511,6 +542,47 @@ internal fun ImgLabelRecordScreen() {
                             ).show()
                         }
                         1 -> askDelete()
+                    }
+                },
+            ),
+        )
+    }
+
+    fun importFromClipboard() {
+        val ctrl = dialogs ?: return
+        val clip = ctx.getSystemService(ClipboardManager::class.java).primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(ctx)?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val entries = RecordImport.parseText(text)
+        if (entries.isEmpty()) {
+            Toast.makeText(ctx, importEmpty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (entries.size > RecordImport.MAX_LINES) {
+            Toast.makeText(ctx, importTooMany.format(RecordImport.MAX_LINES), Toast.LENGTH_SHORT).show()
+            return
+        }
+        ctrl.showConfirm(
+            ConfirmDialogSpec(
+                title = importAction,
+                message = importConfirm.format(entries.size),
+                confirmText = importAction,
+                cancelText = cancelText,
+                onConfirm = {
+                    // 一行一条的重命名在微信进程里恢复成台账事件；+N 还原为追加次数。
+                    // 导入时间用作这批记录的时刻：它们会出现在同一分组，追加时段也据此判定。
+                    val now = System.currentTimeMillis()
+                    val id = "u" + UUID.randomUUID().toString().replace("-", "")
+                    val op = RecordImport.encodeOp(id, now, entries)
+                    if (op == null) {
+                        Toast.makeText(ctx, importFailed, Toast.LENGTH_SHORT).show()
+                    } else {
+                        ops = RecordEdits.commitAll(ctx, listOf(op))
+                        Toast.makeText(ctx, importDone.format(entries.size), Toast.LENGTH_SHORT).show()
+                        requestRefresh()
                     }
                 },
             ),
@@ -804,8 +876,18 @@ internal fun ImgLabelRecordScreen() {
             }
         }
 
-        // ---- 清空（破坏性操作，二次确认）
+        // ---- 从剪贴板导入 / 清空（清空为破坏性操作，二次确认）
         item(key = "actions-title") { SmallTitle(stringResource(R.string.record_section_actions)) }
+        item(key = "import") {
+            Card(modifier = Modifier.cardPadding()) {
+                BasicComponent(
+                    title = importAction,
+                    summary = importSummary,
+                    endActions = { ArrowRightIcon() },
+                    onClick = { importFromClipboard() },
+                )
+            }
+        }
         item(key = "clear") {
             Card(modifier = Modifier.cardPadding()) {
                 BasicComponent(
