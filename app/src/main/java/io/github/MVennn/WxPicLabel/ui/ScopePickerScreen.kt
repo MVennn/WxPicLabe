@@ -1,15 +1,19 @@
 package io.github.MVennn.WxPicLabel.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,11 +31,16 @@ import io.github.MVennn.WxPicLabel.R
 import io.github.MVennn.WxPicLabel.app.FriendStore
 import io.github.MVennn.WxPicLabel.app.ModulePreferences
 import io.github.MVennn.WxPicLabel.core.ConfigKeys
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -47,14 +56,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ScopePickerScreen() {
     val ctx = LocalContext.current
     val selected by rememberStringSetPref(ConfigKeys.IMG_LABEL_SCOPE_IDS, emptySet())
-    var book by remember { mutableStateOf(FriendStore.read(ctx)) }
+    var loaded by remember { mutableStateOf(false) }
+    var book by remember { mutableStateOf(FriendStore.Book(0L, emptyList())) }
     var query by remember { mutableStateOf("") }
     /** 名单刷新计数：>0 表示第几次请求，拿它当 LaunchedEffect 的 key 才能重复触发。 */
     var refreshTick by remember { mutableStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     /** 「已选名单」展开态：默认收起，点一下展开看勾了谁。 */
     var expanded by remember { mutableStateOf(false) }
-    val scrollState = rememberScrollState()
 
     fun requestRefresh() {
         ModulePreferences.edit {
@@ -63,20 +72,30 @@ internal fun ScopePickerScreen() {
         refreshTick++
     }
 
-    // 进页自动刷一次：名单是微信进程的运行时快照，进来就该拿最新的，不再依赖手动点。
-    LaunchedEffect(Unit) { requestRefresh() }
+    // 进页先异步读旧快照（不卡首帧），再写令牌让微信进程抓最新名单。
+    LaunchedEffect(Unit) {
+        book = withContext(Dispatchers.IO) { FriendStore.read(ctx) }
+        loaded = true
+        requestRefresh()
+    }
 
-    // 刷新轮询：等微信进程回传，fetchedAt 变了就停（最多 ~30 s；微信没在跑就等下次进页再刷）
+    // 轮询只做轻量的文件时间戳检查；名单真的变了就立刻停止，不再把整表反复重绘到超时。
     LaunchedEffect(refreshTick) {
         if (refreshTick == 0) return@LaunchedEffect
         val baseline = book.fetchedAt
         refreshing = true
-        repeat(45) {
-            delay(700)
-            book = FriendStore.read(ctx)
-            if (book.fetchedAt != baseline) return@repeat
+        try {
+            for (i in 0 until 45) {
+                delay(400)
+                val latest = withContext(Dispatchers.IO) { FriendStore.read(ctx) }
+                if (latest.fetchedAt != baseline) {
+                    book = latest
+                    break
+                }
+            }
+        } finally {
+            refreshing = false
         }
-        refreshing = false
     }
 
     val filtered = remember(book, query) {
@@ -85,8 +104,8 @@ internal fun ScopePickerScreen() {
             it.name.contains(q, true) || it.id.contains(q, true)
         }
     }
-    val rooms = filtered.filter { it.kind == 1 }
-    val friends = filtered.filter { it.kind != 1 }
+    val rooms = remember(filtered) { filtered.filter { it.kind == 1 } }
+    val friends = remember(filtered) { filtered.filter { it.kind != 1 } }
 
     fun toggle(id: String) {
         val next = if (selected.contains(id)) selected - id else selected + id
@@ -96,8 +115,9 @@ internal fun ScopePickerScreen() {
     // 「已选名单」按名单顺序展示；名单里查不到的（改名 / 已删除的会话）原样显示 id
     val selectedEntries = remember(selected, book) {
         val known = book.entries.filter { selected.contains(it.id) }
+        val knownIds = known.mapTo(HashSet()) { it.id }
         val unknown = selected
-            .filter { id -> book.entries.none { it.id == id } }
+            .filter { it !in knownIds }
             .map { FriendStore.Entry(it, it, 0) }
         known + unknown
     }
@@ -109,84 +129,92 @@ internal fun ScopePickerScreen() {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState),
-    ) {
-        Spacer(Modifier.height(8.dp))
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item(key = "top-space") { Spacer(Modifier.height(8.dp)) }
 
-        Card(modifier = Modifier.cardPadding()) {
-            BasicComponent(
-                title = stringResource(R.string.scope_selected_count, selected.size),
-                summary = if (book.fetchedAt == 0L) {
-                    stringResource(R.string.scope_empty_hint)
-                } else {
-                    stringResource(R.string.scope_total_count, book.entries.size) +
-                        " · " + stringResource(R.string.scope_updated_at, updatedAt)
-                },
-                // 原地展开 / 收起选中列表 —— 朝下箭头
-                endActions = { DownArrowIcon() },
-                onClick = { expanded = !expanded },
-            )
-            AnimatedVisibility(expanded) {
-                Column {
-                    if (selectedEntries.isEmpty()) {
-                        CardNote(stringResource(R.string.scope_selected_empty))
+        item(key = "selected") {
+            Card(modifier = Modifier.cardPadding()) {
+                BasicComponent(
+                    title = stringResource(R.string.scope_selected_count, selected.size),
+                    summary = if (book.fetchedAt == 0L) {
+                        stringResource(R.string.scope_empty_hint)
                     } else {
-                        selectedEntries.forEach { e ->
-                            BasicComponent(
-                                title = e.name,
-                                summary = e.id,
-                                endActions = { SelectedMark() },
-                                onClick = { toggle(e.id) },
-                            )
+                        stringResource(R.string.scope_total_count, book.entries.size) +
+                            " · " + stringResource(R.string.scope_updated_at, updatedAt)
+                    },
+                    endActions = { DownArrowIcon() },
+                    onClick = { expanded = !expanded },
+                )
+                AnimatedVisibility(expanded) {
+                    Column {
+                        if (selectedEntries.isEmpty()) {
+                            CardNote(stringResource(R.string.scope_selected_empty))
+                        } else {
+                            selectedEntries.forEach { e ->
+                                BasicComponent(
+                                    title = e.name,
+                                    summary = e.id,
+                                    endActions = { SelectedMark() },
+                                    onClick = { toggle(e.id) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        Card(modifier = Modifier.cardPadding()) {
-            BasicComponent(
-                title = stringResource(R.string.scope_refresh_entry),
-                // 说明类副标题删；只留「正在刷新名单…」这个状态（docs/NAMING.md §3）
-                summary = if (refreshing) stringResource(R.string.scope_refreshing) else null,
-                // 点了就地重新拉名单，没有后续界面 —— 不带箭头
-                onClick = { requestRefresh() },
+        item(key = "refresh-space") { Spacer(Modifier.height(8.dp)) }
+        item(key = "refresh") {
+            Card(modifier = Modifier.cardPadding()) {
+                BasicComponent(
+                    title = stringResource(R.string.scope_refresh_entry),
+                    summary = if (refreshing) stringResource(R.string.scope_refreshing) else null,
+                    onClick = { requestRefresh() },
+                )
+            }
+        }
+
+        item(key = "search-space") { Spacer(Modifier.height(8.dp)) }
+        item(key = "search") {
+            AppSearchField(
+                value = query,
+                onValueChange = { query = it },
+                hint = stringResource(R.string.scope_search_hint),
+                clearLabel = stringResource(R.string.search_clear),
+                modifier = Modifier.padding(horizontal = CardHMargin, vertical = 4.dp),
             )
         }
 
-        Spacer(Modifier.height(8.dp))
-        // 搜索框独立成一块：不放进卡里（卡底色 + 框底色 = 两层壳，边界发脏）。
-        // 左右各 CardHMargin 与卡同宽，上下 4dp —— 形态见 docs/UI.md §9.2
-        AppSearchField(
-            value = query,
-            onValueChange = { query = it },
-            hint = stringResource(R.string.scope_search_hint),
-            clearLabel = stringResource(R.string.search_clear),
-            modifier = Modifier.padding(horizontal = CardHMargin, vertical = 4.dp),
-        )
-
-        if (book.entries.isEmpty()) {
-            SmallTitle(stringResource(R.string.scope_section_empty))
-            Card(modifier = Modifier.cardPadding()) {
-                CardNote(stringResource(R.string.scope_empty_body))
+        if (loaded && book.entries.isEmpty()) {
+            item(key = "empty-list") {
+                Column {
+                    SmallTitle(stringResource(R.string.scope_section_empty))
+                    Card(modifier = Modifier.cardPadding()) {
+                        CardNote(stringResource(R.string.scope_empty_body))
+                    }
+                }
             }
-        } else if (filtered.isEmpty()) {
-            // 名单本身有内容、只是被搜索筛空了 —— 说明「是搜不到」而不是「没有会话」，
-            // 否则用户会以为名单被清掉了（docs/UI.md §9 空结果三件套）
-            Spacer(Modifier.height(8.dp))
-            Card(modifier = Modifier.cardPadding()) {
-                CardNote(stringResource(R.string.scope_empty_search))
+        } else if (loaded && filtered.isEmpty()) {
+            item(key = "empty-search") {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    Card(modifier = Modifier.cardPadding()) {
+                        CardNote(stringResource(R.string.scope_empty_search))
+                    }
+                }
             }
         }
 
         if (rooms.isNotEmpty()) {
-            SmallTitle(stringResource(R.string.scope_section_rooms, rooms.size))
-            Card(modifier = Modifier.cardPadding()) {
-                rooms.forEach { e ->
+            item(key = "rooms-title") {
+                SmallTitle(stringResource(R.string.scope_section_rooms, rooms.size))
+            }
+            itemsIndexed(rooms, key = { _, e -> "room-" + e.id }) { index, e ->
+                ScopeContactCardSlice(
+                    roundedTop = index == 0,
+                    roundedBottom = index == rooms.lastIndex,
+                ) {
                     BasicComponent(
                         title = e.name,
                         summary = e.id,
@@ -198,9 +226,14 @@ internal fun ScopePickerScreen() {
         }
 
         if (friends.isNotEmpty()) {
-            SmallTitle(stringResource(R.string.scope_section_friends, friends.size))
-            Card(modifier = Modifier.cardPadding()) {
-                friends.forEach { e ->
+            item(key = "friends-title") {
+                SmallTitle(stringResource(R.string.scope_section_friends, friends.size))
+            }
+            itemsIndexed(friends, key = { _, e -> "friend-" + e.id }) { index, e ->
+                ScopeContactCardSlice(
+                    roundedTop = index == 0,
+                    roundedBottom = index == friends.lastIndex,
+                ) {
                     BasicComponent(
                         title = e.name,
                         summary = e.id,
@@ -211,7 +244,7 @@ internal fun ScopePickerScreen() {
             }
         }
 
-        Spacer(Modifier.height(24.dp + LocalNavBarInset.current))
+        item(key = "bottom-space") { Spacer(Modifier.height(24.dp + LocalNavBarInset.current)) }
     }
 }
 
@@ -222,4 +255,41 @@ private fun SelectedMark() {
         imageVector = AppIcons.Check,
         tint = MiuixTheme.colorScheme.primary,
     )
+}
+/** 联系人懒加载行的连续卡片外皮：首行圆上角、末行圆下角，中段直边。 */
+@Composable
+private fun ScopeContactCardSlice(
+    roundedTop: Boolean,
+    roundedBottom: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = CardDefaults.defaultColors()
+    val radius = CardDefaults.CornerRadius
+    val base = Modifier.cardPadding()
+    val shaped = when {
+        roundedTop && roundedBottom -> base.squircleSurface(
+            color = colors.color,
+            cornerRadius = radius,
+        )
+        !roundedTop && !roundedBottom -> base.background(colors.color)
+        roundedTop -> base.squircleSurface(
+            color = colors.color,
+            topStart = radius,
+            topEnd = radius,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp,
+        )
+        else -> base.squircleSurface(
+            color = colors.color,
+            topStart = 0.dp,
+            topEnd = 0.dp,
+            bottomEnd = radius,
+            bottomStart = radius,
+        )
+    }
+    CompositionLocalProvider(LocalContentColor provides colors.contentColor) {
+        Box(modifier = shaped) {
+            Column(content = content)
+        }
+    }
 }

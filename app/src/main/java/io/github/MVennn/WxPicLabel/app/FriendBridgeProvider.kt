@@ -297,26 +297,40 @@ object FriendStore {
 
     data class Book(val fetchedAt: Long, val entries: List<Entry>)
 
+    private data class Cached(val json: String, val fetchedAt: Long, val book: Book)
+
+    // 轮询时 SharedPreferences 里的 JSON 通常没变；缓存同一份原文的解析结果，避免
+    // 每隔几百毫秒在主线程（或 IO 线程）把整份通讯录重新建成上千个对象。
+    @Volatile
+    private var cached: Cached? = null
+
     fun read(context: Context): Book {
         val sp = context.getSharedPreferences("wxpiclabel_friends", Context.MODE_PRIVATE)
         val json = sp.getString("friends_json", "") ?: ""
         val fetchedAt = sp.getLong("fetched_at", 0L)
-        if (json.isEmpty()) {
-            return Book(0L, emptyList())
+        val hit = cached
+        if (hit != null && hit.fetchedAt == fetchedAt && hit.json == json) {
+            return hit.book
         }
-        return try {
-            val arr = JSONObject(json).optJSONArray("friends") ?: JSONArray()
-            val out = ArrayList<Entry>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id", "")
-                if (id.isEmpty()) continue
-                out.add(Entry(id, o.optString("name", id), o.optInt("kind", 0)))
-            }
-            Book(fetchedAt, out)
-        } catch (t: Throwable) {
+        val book = if (json.isEmpty()) {
             Book(0L, emptyList())
+        } else {
+            try {
+                val arr = JSONObject(json).optJSONArray("friends") ?: JSONArray()
+                val out = ArrayList<Entry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "")
+                    if (id.isEmpty()) continue
+                    out.add(Entry(id, o.optString("name", id), o.optInt("kind", 0)))
+                }
+                Book(fetchedAt, out)
+            } catch (t: Throwable) {
+                Book(0L, emptyList())
+            }
         }
+        cached = Cached(json, fetchedAt, book)
+        return book
     }
 }
 

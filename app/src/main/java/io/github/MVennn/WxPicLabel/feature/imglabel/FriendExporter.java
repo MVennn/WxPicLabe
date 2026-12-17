@@ -88,15 +88,22 @@ public final class FriendExporter {
     private FriendExporter() {
     }
 
-    /** 抓一份完整名单；任何一环失败都只少一类数据，不抛异常。 */
+    /** 抓一份完整名单；服务未就绪或任一查询失败即抛出，由调用方退避重试，不能拿半份名单覆盖旧缓存。 */
     public static List<Entry> fetch(ClassLoader cl, Logger log) {
-        List<Entry> out = new ArrayList<>();
+        long startedAt = System.nanoTime();
         Object stg = contactStorage(cl, log);
         if (stg == null) {
-            return out;
+            throw new IllegalStateException("contact storage service not ready");
         }
-        read(stg, "K", KIND_FRIEND, out, log);
-        read(stg, "r", KIND_CHATROOM, out, log);
+        List<Entry> out = new ArrayList<>();
+        if (!read(stg, "K", KIND_FRIEND, out, log)) {
+            throw new IllegalStateException("friend query failed (k4#K)");
+        }
+        if (!read(stg, "r", KIND_CHATROOM, out, log)) {
+            throw new IllegalStateException("chatroom query failed (k4#r)");
+        }
+        log.log("friends: fetched " + out.size() + " contacts in "
+                + ((System.nanoTime() - startedAt) / 1_000_000L) + "ms");
         return out;
     }
 
@@ -145,20 +152,25 @@ public final class FriendExporter {
 
     // ------------------------------------------------------------------ 读表
 
-    private static void read(Object stg, String method, int kind, List<Entry> out, Logger log) {
+    private static boolean read(Object stg, String method, int kind, List<Entry> out, Logger log) {
         Cursor c = null;
         try {
             Object v = Reflect.invoke(stg, Reflect.findMethod(stg.getClass(), method));
             if (!(v instanceof Cursor)) {
                 log.log("friends: k4#" + method + " not a cursor: " + v);
-                return;
+                return false;
             }
             c = (Cursor) v;
             int before = out.size();
-            collect(c, kind, out);
+            if (!collect(c, kind, out)) {
+                log.log("friends: k4#" + method + " missing username column");
+                return false;
+            }
             log.log("friends: k4#" + method + " rows=" + (out.size() - before));
+            return true;
         } catch (Throwable t) {
             log.log("friends: k4#" + method + " failed: " + t);
+            return false;
         } finally {
             if (c != null) {
                 try {
@@ -170,12 +182,12 @@ public final class FriendExporter {
         }
     }
 
-    private static void collect(Cursor c, int kind, List<Entry> out) {
+    private static boolean collect(Cursor c, int kind, List<Entry> out) {
         int iu = c.getColumnIndex("username");
         int in = c.getColumnIndex("nickname");
         int ir = c.getColumnIndex("conRemark");
         if (iu < 0) {
-            return;
+            return false;
         }
         while (c.moveToNext()) {
             String id = c.getString(iu);
@@ -195,6 +207,7 @@ public final class FriendExporter {
             }
             out.add(new Entry(id, name, kind));
         }
+        return true;
     }
     // ------------------------------------------------------------------ 回传
 
@@ -205,8 +218,11 @@ public final class FriendExporter {
      * Provider 侧收到最后一片时按序拼成完整 JSON 全量落盘。
      */
     public static boolean push(android.content.Context ctx, List<Entry> list, Logger log) {
-        if (ctx == null || list == null || list.isEmpty()) {
-            // 空名单不是失败：本来就没有可回传的，重试也不会变
+        if (ctx == null) {
+            log.log("friends: push skipped, app context not ready");
+            return false;
+        }
+        if (list == null || list.isEmpty()) {
             return true;
         }
         try {

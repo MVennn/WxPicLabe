@@ -41,6 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import io.github.MVennn.WxPicLabel.core.ConfigKeys;
+import io.github.MVennn.WxPicLabel.core.FriendSyncGate;
+import io.github.MVennn.WxPicLabel.core.FriendSyncPolicy;
 import io.github.MVennn.WxPicLabel.core.BridgeProtocol;
 import io.github.MVennn.WxPicLabel.core.LogLevel;
 import io.github.MVennn.WxPicLabel.feature.adapt.AdaptationCodec;
@@ -170,8 +172,8 @@ public class WxPicLabelModule extends XposedModule {
     /** 兜底 flush 同一时刻最多挂一个；onPackageLoaded 重装时轮询只建一次。 */
     private final AtomicBoolean flushPending = new AtomicBoolean(false);
     private final AtomicBoolean pollerStarted = new AtomicBoolean(false);
-    /** 好友名单同步的在途闸：并发刷新只跑一条，别为了点两下「刷新」起两条线程抢 rcontact。 */
-    private final AtomicBoolean friendSyncing = new AtomicBoolean(false);
+    /** 好友名单同步单飞闸：在途请求合并成本轮结束后的补跑，不并发抢 rcontact。 */
+    private final FriendSyncGate friendSyncGate = new FriendSyncGate();
     /** 是否主进程（见 onModuleLoaded）。 */
     private volatile boolean mainProcess;
     /** 未知宿主版本本地 DEX 搜索出的目标；已知版本表仍保留作兜底。 */
@@ -362,7 +364,11 @@ public class WxPicLabelModule extends XposedModule {
      * {@link FriendExporter} 在当前微信版本上真的能拿到 rcontact 里的数据。
      */
     private void startFriendProbe() {
-        main.postDelayed(() -> requestFriendSync("startup"), 12_000L);
+        if (!mainProcess) {
+            return;
+        }
+        // 不再盲等 12 秒：1.5 秒先试，联系人库没就绪由失败的退避重试接力。
+        main.postDelayed(() -> requestFriendSync("startup"), 1_500L);
     }
 
     // ------------------------------------------------------------------ 自动适配
@@ -695,17 +701,22 @@ public class WxPicLabelModule extends XposedModule {
      *
      * <p>启动后自动跑一次（等微信自己的库打开），设置页点「刷新」时由令牌触发再跑。
      * 抓的是**当前登录账号**的 rcontact，所以换号即换名单。
+     * @return 是否真的起了这一轮抓取（在途闸拒绝时返回 false，调用方据此决定要不要再排期）
      */
-    /** @return 是否真的起了这一轮抓取（在途闸拒绝时返回 false，调用方据此决定要不要再排期） */
     private boolean requestFriendSync(final String why) {
-        // 在途闸：启动探针与「刷新」令牌可能挨着触发（点两下也会），
-        // 两条线程同时抓 rcontact 既慢又白占内存，只放第一条进去。
-        if (!friendSyncing.compareAndSet(false, true)) {
-            log("friends: sync already running, skip reason=" + why);
+        if (!mainProcess) {
+            log("friends: skip non-main process reason=" + why);
+            return false;
+        }
+        // 在途闸：同一时刻只允许一条线程读 rcontact。
+        // 放不进去不丢请求：记下 queued，本轮 finally 立刻补跑。
+        if (!friendSyncGate.tryStart()) {
+            log("friends: sync already running, queued reason=" + why);
             return false;
         }
         Thread sync = new Thread(() -> {
             try {
+                long startedAt = System.currentTimeMillis();
                 List<FriendExporter.Entry> list = FriendExporter.fetch(loader(), this::log);
                 int friends = 0;
                 int rooms = 0;
@@ -717,42 +728,45 @@ public class WxPicLabelModule extends XposedModule {
                     }
                 }
                 log("friends: fetched " + list.size() + " (friends=" + friends
-                        + ", rooms=" + rooms + ") reason=" + why);
+                        + ", rooms=" + rooms + ") in " + (System.currentTimeMillis() - startedAt)
+                        + "ms reason=" + why);
                 Context ctx = appContext();
                 if (ctx == null) {
-                    log("friends: no app context, skip push");
+                    log("friends: no app context, retry later");
+                    scheduleFriendRetry("no-app-context");
                     return;
                 }
                 if (FriendExporter.push(ctx, list, this::log)) {
                     friendFailures = 0;
                     friendRetryAt = 0L;
+                    log("friends: sync ok reason=" + why);
                 } else {
                     scheduleFriendRetry("push-failed");
                 }
             } catch (Throwable t) {
                 log("friends: sync failed: " + t);
-                // 抓取失败也要重试：启动探针 12 秒时微信自己的库可能还没开
                 scheduleFriendRetry("fetch-failed");
             } finally {
-                friendSyncing.set(false);
+                if (friendSyncGate.finish()) {
+                    requestFriendSync("queued");
+                }
             }
         }, "wxpiclabel-friends-sync");
-        // daemon：这条抓取线程不能拖住微信进程退出（改前默认非守护线程）
         sync.setDaemon(true);
         sync.start();
         return true;
     }
 
-    /** 排一次好友回传重试：5s×(1+失败次数)，上限 60s —— 与发送记录回传同一口径。 */
+    /** 好友回传未成功：1.5s×(1+失败次数)，封顶 30s，直到真正成功。 */
     private void scheduleFriendRetry(String why) {
         int n = friendFailures;
         friendFailures = n + 1;
-        long delay = Math.min(60_000L, 5_000L * (1L + n));
+        long delay = FriendSyncPolicy.retryDelayMillis(n);
         friendRetryAt = System.currentTimeMillis() + delay;
         log("friends: retry in " + delay + "ms reason=" + why);
     }
 
-    /** 轮询侧：到点就再抓一次；在途闸拒绝时 3 秒后重排，不让重试链断掉。 */
+    /** 轮询侧：到点重抓；在途闸拒绝时请求已排队，3 秒后只做兜底复查。 */
     private void checkFriendRetry() {
         long at = friendRetryAt;
         if (at == 0L || System.currentTimeMillis() < at) {
@@ -765,7 +779,7 @@ public class WxPicLabelModule extends XposedModule {
         }
     }
 
-    /** 设置页点了「刷新好友名单」就把令牌换一个新值，这里比对后重新抓取。 */
+    /** 设置页点「刷新好友名单」会换令牌；这里消费令牌并触发同步。 */
     private void checkScopeRefresh() {
         String refreshMark = cfgStr(ConfigKeys.IMG_LABEL_SCOPE_REFRESH, "");
         if (refreshMark.equals(lastScopeRefresh)) {
@@ -776,7 +790,9 @@ public class WxPicLabelModule extends XposedModule {
             return;
         }
         log("friends: refresh token changed, re-sync");
-        requestFriendSync("refresh-token");
+        if (!requestFriendSync("refresh-token")) {
+            log("friends: refresh queued");
+        }
     }
 
     /**
