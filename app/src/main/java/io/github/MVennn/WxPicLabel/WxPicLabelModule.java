@@ -1576,19 +1576,27 @@ public class WxPicLabelModule extends XposedModule {
      * 「仅选中的会话生效」开着且当前会话不在名单 → 不注入。
      */
     private void hookAlbumToggle(ClassLoader cl) {
-        if (isHooked("albumToggle@" + System.identityHashCode(cl))) {
+        // 旧全屏 AlbumPreviewUI 与灰度底部半屏 LocalMediaPickerUI 是两个独立 Activity；
+        // 任一缺失都不能影响另一个的开关注入。
+        hookAlbumToggle(cl, "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI");
+        hookAlbumToggle(cl, "com.tencent.mm.plugin.picker.LocalMediaPickerUI");
+    }
+
+    /** 为单个图片选择页挂构造器，新页/旧页各自有 hook 标记。 */
+    private void hookAlbumToggle(ClassLoader cl, String albumClass) {
+        String key = "albumToggle:" + albumClass + "@" + System.identityHashCode(cl);
+        if (isHooked(key)) {
             return;
         }
         try {
-            final Class<?> album = Reflect.findClass(
-                    "com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI", cl);
+            final Class<?> album = Reflect.findClass(albumClass, cl);
             if (album == null) {
                 // 不打标记：类可能晚一轮才被 loader 加载出来，先标记等于「一次没找到，
                 // 以后再也不补挂」，相册里的开关就永久消失了
-                log("memory: AlbumPreviewUI not found, album toggle disabled");
+                log("memory: " + albumClass + " not found, album toggle disabled");
                 return;
             }
-            markHooked("albumToggle@" + System.identityHashCode(cl));
+            markHooked(key);
             for (java.lang.reflect.Constructor<?> c : album.getDeclaredConstructors()) {
                 try {
                     c.setAccessible(true);
@@ -1605,13 +1613,13 @@ public class WxPicLabelModule extends XposedModule {
                                 }
                                 return ret;
                             });
-                    log("hooked album toggle: AlbumPreviewUI#<init>");
+                    log("hooked album toggle: " + albumClass + "#<init>");
                 } catch (Throwable t) {
-                    log("hook album ctor failed: " + t);
+                    log("hook album ctor failed: " + albumClass + " " + t);
                 }
             }
         } catch (Throwable t) {
-            log("hook album toggle failed: " + t);
+            log("hook album toggle failed: " + albumClass + " " + t);
         }
     }
 

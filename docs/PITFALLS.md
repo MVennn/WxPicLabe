@@ -228,3 +228,8 @@
 - **现象**：新增「版本适配状态」首版把 `versionCode`、APK 指纹、`类名#方法`、DTO、`关键钩子`、内部失败原因直接列进设置页；分区名超过 5 字（如「自动识别的参数类型」），入口副标题接近 30 字，刷新动作下面还写着只是复述标题的说明副标题；所有只读信息也被做成 `BasicComponent` 行，违反「卡内只放可点行」。
 - **根因**：按实现数据模型（`DexDiscovery.Report`）逐字段渲染，把「调试齐全」当成「用户需要」；省掉了从内部报告到用户状态的翻译步骤，也没有对照 `DESIGN-SYSTEM.md` §7 与 `NAMING.md` §3、§5 做交付前文案检查。
 - **怎么避**：界面只保留三层——分区名 2–5 字名词（「适配状态」「未完成项」）、可点动作行（「刷新状态」，即时结果用 Toast「已刷新适配状态」）、`CardNote` 结果与空态/未完成能力；入口副标题只用状态模板「微信 8.0.81 · 已适配」「微信 8.0.82 · 2 项未适配」（中文 ≤20 字、英文 ≤60 字符），不写机制、不带说明性副标题。内部字段留在 `DexDiscovery.Report` 日志、桥接快照和开发文档，映射为用户能力名（文件名随图发送、选图批次处理、发送完成确认、发送服务读取）后才准进 UI；Toast 同样不得漏出「接管入口 / DTO / 成功信号」等实现词。
+## 40. 灰度图片选择页换了 Activity 和底部栏父容器，文件名开关不显示
+
+- **现象**：微信 8.0.81 被灰度到半屏“最近项目”图片选择页后，旧全屏页底部“原图”旁本应出现的文件名勾选框不见了；发送因此按默认不带文案的路径整批发图。8.0.80 与 8.0.81 的 APK 都包含该半屏页，仅靠版本号、类是否存在或跨版本差异不能判断是否灰度到。
+- **根因**：`hookAlbumToggle` 原来只挂 `com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI` 构造器，而半屏页是独立 Activity `com.tencent.mm.plugin.picker.LocalMediaPickerUI`；同时新底部栏的“原图”行是 `LocalMediaPickerSendBarView` 中间 `FrameLayout` 内的 wrap_content `RelativeLayout`，旧 injector 直接给 `bar.addView` 传 `RelativeLayout.LayoutParams`，即使注入了也会在 `FrameLayout` 转换时丢掉 `RIGHT_OF`/居中规则。
+- **怎么避**：对新旧 Activity 分别挂构造器并分别打 hook 标记，类还没加载出来时不要提前标记；新页注入要识别 `bar instanceof FrameLayout`，把新行作为原图 `RelativeLayout` 的子项（相对“原图”TextView `RIGHT_OF` + `CENTER_VERTICAL`），随原图行一起居中，旧页保留原来的 `barParams + applyOffset`。定位灰度页要看截图资源串（“最近项目”资源 id `0x7f106e63` → `LocalMediaPickerUI.e8`）和底部栏调用链（`y14.s1.a` 的 `ery` 布局），不要做跨版本结构对比；回归需同时验证新半屏页（含右上角还原全屏）和旧全屏页的开关与发图。

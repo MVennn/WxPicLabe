@@ -1,10 +1,10 @@
 # ALBUM-FILENAME-BUTTON
 
-> **一句话**：相册选图页在「原图」右边注入一个同款开关「文件名」，勾着才补文件名、不勾就走微信原生发送；状态只由手动点击改变。
+> **一句话**：选图页（旧全屏 `AlbumPreviewUI` 与灰度底部半屏 `LocalMediaPickerUI`）在「原图」右边注入一个同款开关「文件名」，勾着才补文件名、不勾就走微信原生发送；状态只由手动点击改变。
 
 ## 1. 需求
 
-- 位置：微信相册选图页（`com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI`）底部「原图」右边，原图左移。
+- 位置：微信选图页底部「原图」右边，原图左移。页实现有两个，按运行到哪个分别挂：旧全屏 `com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI`，灰度底部半屏 `com.tencent.mm.plugin.picker.LocalMediaPickerUI`（8.0.80/8.0.81 APK 都包含她，灰度开关只决定展示哪一种）。
 - 观感：跟随「原图」组件的设计语言（同字号 / 同颜色 / 同圆点图标 / 同水平基线）。
 - 显隐：跟随模块配置 —— 总开关 `feature_img_label` 关 → 完全不注入；「仅选中的会话生效」开着时，名单外的会话不注入。
 - 语义：勾选 = 这一批补文件名；不勾 = 微信原生发送（图照发、不带文字）。
@@ -30,17 +30,23 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 1. **不能克隆参数**：原图行是 `CENTER_IN_PARENT`，照抄 LayoutParams 插进同一个父容器，两个视图会叠在同一位置（第一版就是这么叠的）。
 2. **不能跟底栏一起居中**：勾上「原图」后底栏被 w5x 撑到 140px，居中的子视图会整体上跳 34px（第一版点一下原图，按钮就往上跑）。
 
+### 2.1 微信 8.0.81 灰度半屏页（`LocalMediaPickerUI`）
+
+界面从全屏换成带“最近项目”的半屏 Activity（资源入口 `LocalMediaPickerUI.e8`），底部栏由 `LocalMediaPickerSendBarView`（FrameLayout）承载。中央 `原图` 行不是直接挂底栏，而是底栏中间 `FrameLayout` 里的 `RelativeLayout`（`.work` 资源布局 `res/p/ery.xml`）：WeCheckBox + TextView「原图」+ 体积提示（默认 GONE），整行 width=`wrap_content`。直接按旧页方式给它的父 `FrameLayout` 传 `RelativeLayout.LayoutParams` 会丢掉 `RIGHT_OF` 规则；因此新页把「文件名」行作为这个 `RelativeLayout` 的子项，`RIGHT_OF 原图` + `CENTER_VERTICAL` + `leftMargin=12dp`，随原图行一起被居中。旧页的 `barParams` + `applyOffset` 保持不改。
+
+发送链方面，新半屏页只是换了选图/预构建：点发送后仍启动 `SendImgProxyUI`，新分支先通过 `gc0.a1` 协程预构建（其中取 `ls5.j` 里的旧 DTO），最终仍调用 `ls5.p#c` 进旧接管入口，后面的 `gc0.c1#vk` 批次入口、`ur5.y#Sj` 成功信号、`dn5.n0#c` 定位器都不需要换表。
+
 ## 3. 实现
 
 `feature/imglabel/AlbumMemoryToggle.java`：
 
 | 环节 | 做法 | 为什么 |
 | --- | --- | --- |
-| 注入时机 | 挂 `AlbumPreviewUI` 的**构造器**，300ms 后首试，找不到「原图」就每 400ms 重试，最多 6 次 | 相册页自己没声明 onCreate/onResume（都在混淆父类链上）；挂 `Activity#onResume` 实测零命中 |
+| 注入时机 | 分别挂 `AlbumPreviewUI` 与 `LocalMediaPickerUI` 的**构造器**（两个 hook 标记互相独立，任一类缺失不影响另一个），300ms 后首试，找不到「原图」就每 400ms 重试，最多 6 次 | 两个选择页是独立 Activity，旧页 hook 不会跑到新页；构造器钩子在视图树挂好后由调度器轮询，晚到的类/晚 inflate 的底栏仍能补挂 |
 | 找原图 | 视图树里按文本精确匹配「原图」/「Full Image」 | 抗混淆、抗资源 id 漂移；文案来自微信语言设置 |
 | 造行 | `LinearLayout[ImageView(自绘 DotIcon) + TextView("文件名")]`，字号/颜色/字体/内边距/行高照抄原图 | res/raw 下是 svg，只有微信自己的 SVG 渲染器能画；自绘圆点不依赖微信资源 |
-| 定位 | `RIGHT_OF(原图行) + ALIGN_TOP/ALIGN_BOTTOM(原图行)`，`leftMargin = 12dp` | 上下都对齐原图行 → 底栏变高时两行一起走，不会各走各的 |
-| 居中 | 布局后按实测宽度算 `dx = (底栏宽 - (原图宽 + 间距 + 本行宽)) / 2 - 原图行.left`，两行同时 `translationX` | 只动渲染属性，不改微信的 LayoutParams（微信自己会改原图行参数，硬改会被覆盖） |
+| 定位 | 旧页：`RIGHT_OF(原图行) + ALIGN_TOP/ALIGN_BOTTOM(原图行)` 加到底栏兄弟层；新半屏页：在原图 `RelativeLayout` 内加子行 `RIGHT_OF(原图 TextView) + CENTER_VERTICAL`；两处 `leftMargin=12dp` | 旧页底栏是相对布局容器，沿用已验证规则；新页中央容器是 `FrameLayout`，跨父类 LayoutParams 会丢规则，只能加在原图相对布局内部 |
+| 居中 | 旧页：布局后按实测宽度算 `dx = (底栏宽 - (原图宽 + 间距 + 本行宽)) / 2 - 原图行.left`，两行同时 `translationX`；新页：原图 `RelativeLayout` 为 wrap_content，新子行随它一起布局扩张、由外层 `FrameLayout` 居中，不调用 `applyOffset` | 只动渲染属性，不改微信的 LayoutParams（微信自己会改原图行参数，硬改会被覆盖）；新页直接靠同一 relative 容器扩张，最简单且不会覆盖 `translationX` |
 | 点击 | 整行 clickable，点一次翻转状态并重绘图标 | 与微信「点整行切换」的手感一致 |
 
 图标 `DotIcon`：未选 = 白色圆环（20dp，1.4dp 描边）；已选 = 微信绿 `#07C160` 实心 + 白色对勾。
@@ -72,11 +78,20 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 | 总开关开 + 仅选中开 + 当前会话不在名单 | 不注入（那里功能本来就不生效） |
 | 取不到会话 id（`GalleryUI_ToUser` 与 `Chat_User` 都拿不到） | 按放行处理，注入 —— 与 `ScopeGate` 口径一致 |
 
-会话 id 取法：先 `AlbumPreviewUI` 的 Intent `GalleryUI_ToUser`，再扫 `ActivityThread.mActivities` 里活着的聊天页 `Chat_User`。
+会话 id 取法：先看当前选择页 Intent 的 `GalleryUI_ToUser`，再扫 `ActivityThread.mActivities` 里活着的聊天页 `Chat_User`（新旧页共用；新页取不到时落到同一兜底）；都拿不到按放行处理。
 
 ## 6. 验收
 
-模拟器 emulator-5554（Android 12 / 微信 8.0.80 / 900×1600）：
+2026-12-17 微信 8.0.81 灰度半屏页只做静态适配验证（当前 `adb devices` 无设备，未真机发图）：
+
+| 验证点 | 结果 | 证据 |
+| --- | --- | --- |
+| 新旧选择页/发送栏存在 | ✅ | 双版本 DEX 索引均有 `LocalMediaPickerUI`（`<init>` 可钩）与 `LocalMediaPickerSendBarView` |
+| 新页发送仍进旧链 | ✅ 静态调用链 | `LocalMediaPickerUI` 发送 → `x14.d.a` 加 Intent 字段 → `SendImgProxyUI$$a.run` 新分支 `gc0.a1` 预构建 → `ls5.p.c`；旧表 `ls5.p#c` 命中 |
+| 新页开关注入编译 | ✅ | 改动后独立 `javac` 对旧 classpath 编译通过；release 构建/单测状态见本轮验证记录 |
+| 半屏/全屏观感、点击、实际发图文案 | ⏳ 未真机验证 | 需要带灰度微信 8.0.81 的设备复测；代码只保证按布局规则挂载，不宣称观感已验收 |
+
+历史模拟器 emulator-5554（Android 12 / 微信 8.0.80 / 900×1600）：
 
 | 验证点 | 结果 | 证据 |
 | --- | --- | --- |
@@ -92,7 +107,7 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 
 | 风险 | 影响 | 处理 |
 | --- | --- | --- |
-| 微信改底栏结构（原图行不再是 RelativeLayout / 文案变了） | 注入失败 | 全程 try/catch；找不到「原图」只打日志，界面与原生一致，功能不受影响 |
+| 微信改底栏结构（原图行不再是 RelativeLayout / 换了新 Activity / 文案变了） | 注入失败 | 全程 try/catch；找不到「原图」只打日志；仅新旧两页分别挂构造器，未知页不猜、不破坏旧页功能 |
 | 微信给底栏加子视图 | 位移计算仍按实测宽度，自动适配 | `onGlobalLayout` 每次布局重算 |
 | 用户想彻底关掉 | 功能总开关一关即不注入 | 无需回退代码 |
 | 注入本身出问题 | 想临时停 | `setprop debug.wxpiclabel.albumtoggle 0`（重启微信生效） |

@@ -80,6 +80,12 @@ app/src/main/java/io/github/MVennn/WxPicLabel/
   内部串行队列：一条点完再取下一条，否则后一条 `setText` 会覆盖前一条。
   输入框 / 发送键按 Activity 实例缓存，命中就不再走全树递归（主线程 O(视图数)）；
   点击时机自适应——内容一落进输入框就点，不再死等 `preclick`，点完等输入框被清空就取下一条。
+## 图片选择页与开关注入
+
+- 常规全屏页：`com.tencent.mm.plugin.gallery.ui.AlbumPreviewUI`。灰度底部半屏页（8.0.80 与 8.0.81 都含此页，灰度只决定是否展示，不能用版本号或跨版本类差判断）：`com.tencent.mm.plugin.picker.LocalMediaPickerUI`。
+- `hookAlbumToggle` 为两个 Activity 分别挂构造器并分别 `markHooked`，类缺失时不要永久标记（loader 晚一轮加载出来还能补挂）；任一新/旧页缺失都不影响另一个。
+- 开关注入：新页的「原图」行是 `LocalMediaPickerSendBarView` 中间 `FrameLayout` 内的 wrap_content `RelativeLayout`；`AlbumMemoryToggle.inject` 发现 `bar instanceof FrameLayout` 时，把「文件名」行作为该 `RelativeLayout` 的子项，用 `RIGHT_OF 原图` + `CENTER_VERTICAL` 跟随原图行一起居中，不再把 RelativeLayout 规则交给 FrameLayout。旧页仍走 `barParams` + `applyOffset` 原逻辑。
+- 发送链：灰度页点发送后仍进入 `SendImgProxyUI`，经新前置协程 `gc0.a1` 预构建后最终调用旧的接管入口 `ls5.p#c`（拦截仍有效）；批次入口 `gc0.c1#vk`、成功信号 `ur5.y#Sj`、定位器 `dn5.n0#c` 不在本轮改动，`WX_TARGETS` 保持两版对照。`x14.d` 附加的 `key_send_accepted_callback` 等灰度 Intent 字段不改变 `tb0.k.g` 选图列表的重放协议。
 
 ## 兜底队列
 

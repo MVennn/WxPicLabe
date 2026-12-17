@@ -142,6 +142,9 @@ public final class AlbumMemoryToggle {
             }
             ViewGroup bar = (ViewGroup) srcRow.getParent();
 
+            final boolean inPickerRow = (bar instanceof FrameLayout)
+                    && (srcRow instanceof RelativeLayout)
+                    && srcText.getId() != View.NO_ID;
             View mine = existing;
             boolean fresh = (mine == null);
             if (fresh) {
@@ -152,17 +155,32 @@ public final class AlbumMemoryToggle {
                 if (mine == null) {
                     return "album: build row failed";
                 }
-                bar.addView(mine, barParams(srcRow, dp(act, GAP_DP)));
-                log.log("filename toggle: injected into " + bar.getClass().getName()
-                        + " after " + srcRow.getClass().getName());
+                if (inPickerRow) {
+                    // 新灰度页底部：原图这一行是 wrap_content 的 RelativeLayout，
+                    // 它的父级是居中用的 FrameLayout；RelativeLayout 规则放进 FrameLayout
+                    // 会被丢掉，所以直接作为原图行内的右邻子项，随原图行一起居中。
+                    RelativeLayout.LayoutParams rlp = new RelativeLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT);
+                    rlp.addRule(RelativeLayout.RIGHT_OF, srcText.getId());
+                    rlp.addRule(RelativeLayout.CENTER_VERTICAL);
+                    rlp.leftMargin = dp(act, GAP_DP);
+                    ((ViewGroup) srcRow).addView(mine, rlp);
+                    log.log("filename toggle: injected inside new picker row "
+                            + srcRow.getClass().getName());
+                } else {
+                    bar.addView(mine, barParams(srcRow, dp(act, GAP_DP)));
+                    log.log("filename toggle: injected into " + bar.getClass().getName()
+                            + " after " + srcRow.getClass().getName());
+                }
             }
             mine.setVisibility(show ? View.VISIBLE : View.GONE);
             if (!show) {
                 srcRow.setTranslationX(0f);
                 return null;
             }
-            if (fresh) {
-                applyOffset(srcRow, mine, act);   // 首次注入：挂唯一常驻监听，之后每次全局布局重算 dx
+            if (fresh && !inPickerRow) {
+                applyOffset(srcRow, mine, act);   // 旧页兄弟布局：挂唯一常驻监听，之后每次全局布局重算 dx
             }
             // existing：这行是之前 fresh 注入的，已带唯一常驻监听；本轮只更新显隐/配置，绝不重复 add。
             return null;
