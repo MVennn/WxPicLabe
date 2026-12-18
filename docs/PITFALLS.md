@@ -238,7 +238,8 @@
 
 - **现象**：灰度半屏页已经能看到并点击「文件名」开关，但选图后点发送，图片照常发出却没有任何文件名文字跟随；旧 `ls5.p#c` 的接管/重放钩子不报错也没有效果。
 - **根因**：8.0.81 新增了一条不经 `SendImgProxyUI` 的发送路径——ChattingUI 的 `un.t0` 创建 `ls5.d`（`DeferredPickerImgSender`），按 `wb0.d` 逐图走 `ac0.w.ik → jc0.m2.X → jc0.j.e`，根本不调用 `ls5.p#c` 或 `gc0.c1#vk`。只补 UI 注入或只维护 `WX_TARGETS` 无法命中。
-- **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 返回只代表本地协程结束，不能作为发送成功；驱动前记下 `imageSent` 计数基线，等同一成功事件计数增长后才 `badge.restore()` + `sendLabel()`。180 秒上限只用于失败关闭：未确认就恢复徽章并停止本批，跳过余下文字且不记成功。旧链 12 秒后的兜底是历史行为，不是云端送达保证。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。
+- **怎么避**：先看 `ls5.d.invokeSuspend` 是否被调用以及是否走 `un.t0`；新增 `hookDeferredSender`，在 `e==0` 初始态接管：保存列表，逐张把 `g` 换成单元素、`d=null;e=0` 并用原 suspend lambda 重驱动；`m.run` 返回只代表本地协程结束，不能作为发送成功；驱动前记下 `imageSent` 计数基线，等同一成功事件计数增长后才 `badge.restore()` + `sendLabel()`。180 秒上限只用于失败关闭：未确认就恢复徽章并停止本批，跳过余下文字且不记成功。旧链 12 秒后的兜底是历史行为，不是云端送达保证。日志关键字 `hooked deferred sender`、`deferred: take over`、`deferred: image + label done`。大批量时还要等每张文字自身发送成功再放行下一张（见第 46 条）。重驱同一 continuation 时还必须在每张开始前把继承自 `lg6.d` 的 `intercepted` 复位为 null（见第 45 条），仅复位 `g/d/e` 会在第二张闪退。
+
 
 ## 42. 导入发送记录后仍显示共 0 条：展示层只认已有快照，未覆盖仅微信进程可处理的动作
 
@@ -257,3 +258,15 @@
 - **现象**：剪贴板导入弹层的「选择归位时间」标题贴顶、说明与世界无左右边距，起始/结束两组各五根滚轮挤成一团，四位数年份被截成 `2...`，没有年/月/日/时/分列头，看不出每列含义。
 - **根因**：新建弹窗分支没有沿用 `TimeRangeDialogSpec` 的 `verticalScroll + padding(20.dp, 24.dp)` 容器；五根 `NumberPicker` 用固定窄宽（年份 68dp、其余 44dp），并且只靠 `-`、`·`、`:` 猜列义，窄屏上既截字又无法对齐。
 - **怎么避**：日期时刻弹窗用 `DateTimeDialogSpec` 单组单选；内容列必须 `verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp)`，标题用 `title4`、底部 12dp。五列放在一个 `Row(fillMaxWidth)` 内用权重分宽（年列 1.65、其余各 1），每列由 `DateTimeWheelCell` 先画固定单位列头再放 `fillMaxWidth()` 的 `TimeWheel`，不再用固定窄宽和标点分隔。修改滚轮弹层后至少跑 debug 构建并对照 360dp 左右窄屏检查年份是否完整。
+
+## 45. 新灰度链路多图发送第二张启动后微信自退（EXIT_SELF / status=1）
+
+- **现象**：8.0.81 新链路发 1 张正常；一次选 2 张时首图与其文件名文字均已发出并记录 `deferred: image + label done #1/2`，紧接着驱动第二张，约 0.3～0.8 秒后微信主进程退出，无 `FATAL EXCEPTION`、无 native `Fatal signal`。旧链路多图正常。`dumpsys activity exit-info com.tencent.mm` 记 `EXIT_SELF`、status 1；logcat 仅见 `libc: kill` 与 `System.exit called, status: 1`，容易误判为微信主动杀进程或内存问题。
+- **根因**：`driveDeferredSend` 用同一个已完成的 `ls5.d` suspend lambda 逐张重驱，只重置了 `g/d/e`。Kotlin 协程在首张结束的 `lg6.d.releaseIntercepted()` 中把 `intercepted` 写成终止哨兵（`lg6.c` 实例）；第二张结束再次进入 `releaseIntercepted()`，把该哨兵强转 `DispatchedContinuation`，协程工作线程抛 `ClassCastException`。微信自己的未捕获异常处理器没有打印 AndroidRuntime 栈而是 `System.exit(1)`，所以只抓退出栈看不到根因；需 hook 其 uncaught handler 或按 Kotlin 协程生命周期核对。另：批次收尾曾用 `Class.forName("kotlin.coroutines.Continuation")` 调 `resumeWith`，在模块同时打包 Kotlin 运行时的情况下可能取到与宿主不同的同名接口对象，日志出现 `Expected receiver of type kotlin.coroutines.Continuation, but got kotlinx.coroutines.s3`；图片和文字已发完但原协程回调未完成（单张同样会漏，属同次排查顺带发现）。
+- **怎么避**：逐张重驱前对 `k>0` 把 `declaredFieldOf(self, "intercepted")` 设为 null，让 `intercepted()` 为下一轮重新建立调度包装；不要只清 `e/d/g`。收尾恢复 `completion` 字段后，用该字段 `cf.getType()`（宿主加载的 `Continuation`）的 `resumeWith` 调用原完成对象，不要用模块侧 `Class.forName` 猜同名类。回归看：两张都出现 `deferred: image + label done #1/2` 与 `#2/2`、日志无 `deferred: resume completion failed`、同 pid 存活且无退出探针记录。诊断时可临时 hook `System.exit` 与微信实际的未捕获异常处理器，但验证结束必须移除探针，不能把堆栈打印留进正式包。
+
+## 46. 新灰度链路大批量发图时文件名文字粘黏（下一张图抢在上一张文字前）
+
+- **现象**：8.0.81 新链路 1～3 张正常；一次发二三十张时会出现「图 N → 图 N+1 → 文字 N → 文字 N」的粘黏，截图里两张绿色文字相邻夹在图片之间。39 张真机日志中主微信新链路每张都逐张 `sent-confirmed`、`takeover: text#N/M` 入队且 `ui-send: click=true`，无串号、无重复点击、无漏发；但 `image + label done #N` 与点击成功同一毫秒，下一张图随即启动。
+- **根因**：`UiSender.finish()` 在 `performClick()` 返回 true 后立即 `runDone`（模块据此 `countDown` 并记 done），这只代表点击被受理；文字消息由微信异步入库，大批量高负载时可能晚于下一张图的本地插入。`driveDeferredSend` 在 done 后立刻启动下一张、gap 默认 0，于是图片抢跑，文字滞后到下一张之后。
+- **怎么避**：在发送成功 hook（`ur5.y#Sj`）里对 `messageType(msg)==1` 的文字消息也计数 `textSent` 并唤醒同一 `sentSignal`。驱动每张在 `sendLabel()` 前记 `textBase=textSent.get()`，点击返回后用 `DeferredSendGate.await(textSent, sentSignal, textBase, 15000L)` 等本次文字发送成功，确认后才 `noteSent(draft)`、打 `done` 并启动下一张；超时则失败关闭停止余下批次，不能继续硬发。不要用固定 gap 赌 UI 排版，15 秒只是等待上限不是延时。验收日志看 `deferred: image + label done #N/M text-confirm=NNNms`，并核对下一张 `sent-confirmed` 晚于上一张 done。

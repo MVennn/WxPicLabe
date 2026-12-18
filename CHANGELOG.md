@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- 修复 微信 8.0.81 新灰度链路大批量发图时文件名文字滞后并粘成相邻两条（2026-12-18）：`UiSender` 的 `done` 在 `performClick()` 返回时即回调，只表示点击受理，不代表文字消息已入库；下一张图立刻启动时会在高负载下抢先插入，实际会话变成「图 N → 图 N+1 → 文字 N → 文字 N」。发送成功 hook 现同时计数文字消息；每张点击前记 `textSent` 基线，点击后等到本次文字发送成功事件，才 `noteSent`、记录 done 并放行下一张（上限 15 秒，超时失败关闭）。真机一批 20 张实测：20/20 逐张等待 318～406ms 后 done，下一张均在上一张 done 后启动，无超时、无失败、无重复或漏发。
+- 修复 微信 8.0.81 新灰度链路多图发送在首图文字完成后闪退（2026-12-18）：新链路把原 `ls5.d` suspend lambda 按单元素重驱，但只复位 `g/d/e`，首张完成后 Kotlin 已把继承自 `lg6.d` 的 `intercepted` 写成终止哨兵；第二张再次结束调用 `releaseIntercepted()` 时把哨兵强转 `DispatchedContinuation`，协程线程抛 `ClassCastException`，被微信未捕获异常处理器转为 `System.exit(1)`。现每张重驱前把 `intercepted` 复位为 null，并用宿主 `completion` 字段声明的 `Continuation` 类型恢复原协程完成回调。Android 17 / 微信 8.0.81 真机 2 张实发通过，两张均逐张补发对应文字，无进程退出或异常日志。
+
 ## [1.1.0] - 2026-12-17
 
 - 修复 微信 8.0.81 发送范围白名单在灰度半屏相册误显/隐藏文件名开关（2026-12-17）：灰度页 `LocalMediaPickerUI` 自身 Intent 不含会话 talker，旧版反射存活聊天页取 `Chat_User` 恒为 null，导致白名单开启时选中的好友也隐藏开关。改为从灰度页自身 Intent 的标准 Parcelable extra `local_media_picker_feature_arguments` 取 `getToUser()`（与发送侧同源），真机验证名单内显示、名单外隐藏。

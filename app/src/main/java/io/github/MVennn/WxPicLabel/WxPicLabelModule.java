@@ -256,6 +256,10 @@ public class WxPicLabelModule extends XposedModule {
     private volatile Object vjService;
     /** 单张图「发送成功」事件计数（xm5.y#Fj / ur5.y#Sj；后者由 SendMsgSuccessEvent 监听回调触发）。 */
     private final AtomicInteger imageSent = new AtomicInteger();
+    /** 文字消息「发送成功」事件计数；新链必须在点击发送后等它增长，才能放行下一张图。 */
+    private final AtomicInteger textSent = new AtomicInteger();
+    /** 文字发送成功等待上限；正常数百毫秒内回调，超时则停止批处理，避免继续错位。 */
+    private static final long DEFERRED_TEXT_CONFIRM_TIMEOUT_MS = 15_000L;
     /** 新链只等真实发送成功事件；这里只是失败关闭的等待上限，不是固定延时。 */
     private static final long DEFERRED_SEND_CONFIRM_TIMEOUT_MS = 180_000L;
     /**
@@ -1562,12 +1566,17 @@ public class WxPicLabelModule extends XposedModule {
                             .intercept(chain -> {
                                 Object ret = chain.proceed();
                                 try {
-                                    if (isImage(chain.getArg(fi))) {
+                                    Object sentMsg = chain.getArg(fi);
+                                    if (isImage(sentMsg)) {
                                         imageSent.incrementAndGet();
                                         // 计数先加、再唤醒：等待方基于「新值」判断，不会被假唤醒骗走
                                         synchronized (sentSignal) {
                                             sentSignal.notifyAll();
                                         }
+                                    } else if (messageType(sentMsg) == 1) {
+                                        // 文字与图片走同一成功事件；只有等文字真正发送成功，才允许启动下一张图。
+                                        textSent.incrementAndGet();
+                                        synchronized (sentSignal) { sentSignal.notifyAll(); }
                                     }
                                 } catch (Throwable ignored) {
                                     // 只做计数
@@ -1760,6 +1769,7 @@ public class WxPicLabelModule extends XposedModule {
             if (mainProcess) main.post(() -> UiHud.begin(appContext(), hudToast, hudKeep));
             final long gap = longProp("gap", 0L);
             Object originalList = gf.get(self);
+            java.lang.reflect.Field interceptedField = declaredFieldOf(self, "intercepted");
             // 与旧重放一致：先把整批 Draft 算完（重复文件名 bump 的计数在送图前就固定）。
             List<Draft> preDrafts = new ArrayList<>(total);
             for (Object o : items) preDrafts.add(draftFor(o));
@@ -1776,6 +1786,9 @@ public class WxPicLabelModule extends XposedModule {
                 gf.set(self, java.util.Collections.singletonList(item));
                 df.set(self, null);
                 sf.set(self, 0);
+                // Kotlin 在首张完成后把 intercepted 写成终止哨兵；复用同一 continuation 前必须清掉，
+                // 否则第二张结束再次 releaseIntercepted 时会把哨兵强转成 DispatchedContinuation 而崩。
+                if (k > 0 && interceptedField != null) interceptedField.set(self, null);
                 final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
                 mf.set(self, (Runnable) done::countDown);
                 Throwable failed = null;
@@ -1816,6 +1829,9 @@ public class WxPicLabelModule extends XposedModule {
                     try { badge.restore(); } catch (Throwable t) { log("deferred: badge restore failed: " + t); }
                     badge = null;
                 }
+                // 必须在点击前记基线：成功事件可能在 sendLabel 返回前就已到达。
+                int textBase = textSent.get();
+                long textWaitStart = android.os.SystemClock.uptimeMillis();
                 if (draft == null) {
                     log("deferred: null draft #" + idx);
                 } else if (draft.label.isEmpty()) {
@@ -1823,8 +1839,17 @@ public class WxPicLabelModule extends XposedModule {
                 } else if (!sendLabel(label, idx, total)) {
                     log("deferred: send label failed #" + idx + "/" + total);
                 } else {
+                    // UiSender 的 done 只代表 performClick 返回；此时文字可能还在微信异步入库队列里。
+                    // 立刻启动下一张图会让它抢先插入会话列表，形成「图 N、图 N+1、文字 N」的粘黏。
+                    // 等文字自己的发送成功事件后再继续，保证会话顺序是「图 N、文字 N、图 N+1」。
+                    if (!io.github.MVennn.WxPicLabel.core.DeferredSendGate.await(textSent, sentSignal, textBase, DEFERRED_TEXT_CONFIRM_TIMEOUT_MS)) {
+                        log("deferred: label#" + idx + "/" + total + " text not sent-confirmed within "
+                                + DEFERRED_TEXT_CONFIRM_TIMEOUT_MS + "ms; stop before next image");
+                        break;
+                    }
+                    long textWaitMs = android.os.SystemClock.uptimeMillis() - textWaitStart;
                     noteSent(draft);
-                    log("deferred: image + label done #" + idx + "/" + total);
+                    log("deferred: image + label done #" + idx + "/" + total + " text-confirm=" + textWaitMs + "ms");
                 }
                 sleepQuietly(gap);
             }
@@ -1837,8 +1862,8 @@ public class WxPicLabelModule extends XposedModule {
             }
             if (originalCompletion != null) {
                 try {
-                    Class.forName("kotlin.coroutines.Continuation").getMethod("resumeWith", Object.class)
-                            .invoke(originalCompletion, kotlinUnitInstance());
+                    // 必须用宿主字段声明的 Continuation 类型；按名字 Class.forName 可能拿到模块内的同名接口。
+                    cf.getType().getMethod("resumeWith", Object.class).invoke(originalCompletion, kotlinUnitInstance());
                 } catch (Throwable t) { log("deferred: resume completion failed " + t); }
             }
         } catch (Throwable t) {
@@ -3263,8 +3288,13 @@ public class WxPicLabelModule extends XposedModule {
     }
 
     private static boolean isImage(Object msg) {
+        return messageType(msg) == 3;
+    }
+
+    /** 读取消息类型：1=文字，3=图片；取不到返回 -1。 */
+    private static int messageType(Object msg) {
         if (msg == null) {
-            return false;
+            return -1;
         }
         try {
             Class<?> cls = msg.getClass();
@@ -3284,14 +3314,14 @@ public class WxPicLabelModule extends XposedModule {
                 }
             }
             if (candidates.length == 0) {
-                return false;
+                return -1;
             }
             Object v = candidates[0].invoke(msg);
-            return v instanceof Integer && (Integer) v == 3;
+            return v instanceof Integer ? (Integer) v : -1;
         } catch (Throwable ignored) {
-            // 判不出来就当不是
+            // 判不出来就当未知类型
         }
-        return false;
+        return -1;
     }
 
     private static String className(Object o) {
