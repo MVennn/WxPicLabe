@@ -12,7 +12,7 @@
 
 ## 2. 实证：微信 8.0.80 的「原图」不是 CheckBox
 
-静态取证（`.work/evidence/agent-album-ui.md`）+ 运行时视图树（`debug.wxpiclabel.uidump=1`）一致：
+静态取证（原 `.work/evidence/agent-album-ui.md`，已清理）+ 运行时视图树（`debug.wxpiclabel.uidump=1`）一致：
 
 ```text
 RelativeLayout (底栏, gravity=bottom, 高 72px)
@@ -101,11 +101,11 @@ RelativeLayout (底栏, gravity=bottom, 高 72px)
 
 | 验证点 | 结果 | 证据 |
 | --- | --- | --- |
-| 注入位置与观感 | ✅ 预览(1) \| ○原图 ○文件名 \| 发送(1) | 截图 `.work/adbtmp/u4crop.png` |
+| 注入位置与观感 | ✅ 预览(1) \| ○原图 ○文件名 \| 发送(1) | 截图（原 `.work/adbtmp/u4crop.png`，已清理） |
 | 与原图不重叠 | ✅ 两行同一水平线、间距 12dp | 几何日志 `src=412,0,487,72 mine=502,0,600,72 dx=-56` |
 | 勾原图后不上跳 | ✅ 底栏 72→140 时两行 box 同步（`src=…68,487,140` / `mine=…68,600,140`） | 同上日志 |
 | 点击切换 | ✅ 每次点击一条 `filename toggle: true/false` | logcat |
-| 不勾 → 不发文件名 | ✅ `fallback: memory off, drop 1`，聊天里只有图 | 截图 `.work/adbtmp/u5crop.png` |
+| 不勾 → 不发文件名 | ✅ `fallback: memory off, drop 1`，聊天里只有图 | 截图（原 `.work/adbtmp/u5crop.png`，已清理） |
 | 退出相册保持 | ✅ 状态落 SharedPreferences，重开仍是上次的勾选 | 代码路径 |
 | 开关关闭不注入 | ✅ `debug.wxpiclabel.albumtoggle=0` 时不出现 | 排障开关 |
 

@@ -174,7 +174,7 @@
 - 修复 Vj/e 钩子挂在壳 loader 上不生效：改用 `application.getClassLoader()`（Tinker `DelegateLastClassLoader`）重装，实测命中
 - 调整 批次武装提前到 `db0.u#Vj`（发送准备入口）读 `qa0.k` 的选图列表，不再依赖晚到的选图结果回调
 - 新增 `UiSender` 后台聊天页发送：相册/预览页置顶、聊天页在下面时照样能 setText + 点「发送」
-- 修正 发送链路认知：`xa0.b0#Oj(f9,String)` 是 HD 缩略图刷新（不是发图），真发送入口是 `s61/b0` / `q61.j1#k`；证据 `.work/evidence/agent-static.md`、`agent-dex-scan.md`
+- 修正 发送链路认知：`xa0.b0#Oj(f9,String)` 是 HD 缩略图刷新（不是发图），真发送入口是 `s61/b0` / `q61.j1#k`；证据 `.work/evidence/agent-static.md`、`agent-dex-scan.md`（已清理）
 
 - 定位 微信 8.0.80 消息落库走 WCDB native，Java 层 SQLite 三路 Hook 只抓到 WorkManager 表，改为发送前插引用的设计（见 docs/PITFALLS.md 第 5 条）
 - 修复 微信 8.x 下 MsgInfoStorage 类名被混淆导致落库 Hook 全落空：新增按特征（参数类型 MsgInfo + 方法名 insert/insertInner/b）扫描 com.tencent.mm.storage.* 的兜底路径

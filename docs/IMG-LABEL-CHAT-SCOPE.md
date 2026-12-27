@@ -14,7 +14,7 @@
 | 好友/群列表从哪取 | `com.tencent.mm.storage.k4`（联系人存储），`K()` 是微信自己的「全部好友」查询 | SQL 见 §3.2 |
 | 名单怎么从微信传到模块 App | **remote preferences 不行**（目标进程侧只读，`edit()` 直接抛异常），改用模块 App 的 exported ContentProvider | 上游 javadoc + LSPosed 实现 |
 
-证据正本：`.work/evidence/lead-dex-findings.md`、`.work/evidence/agent-channel.md`。
+证据（原 `.work/evidence/lead-dex-findings.md`、`.work/evidence/agent-channel.md`，已清理）。
 
 ## 2. 数据模型
 

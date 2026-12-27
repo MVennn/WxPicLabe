@@ -62,7 +62,7 @@
 - 发送链路已定稿（2026-11-05，模拟器实测）：接管相册批量发送入口 `on5.f#a` 逐张重放，文字走视图层 `UiSender`（`MMEditText` + 「发送」按钮）；内部串行队列，连发不会互相覆盖。
 - 兜底：接管不可用时退回「图先字后」，由 `flushFallback` 按间隔补发，不丢图、不重发。
 - 已排除：`b3.a`（写死系统提示类型）、自建 `f9`+`g9.Zb`（只写本地库）、拦截入库（与「发送中」互锁）、`xa0.b0#Oj`（相册路径未调用）。
-- 分析工具在 `.work/rea/`（dex 解析脚本 + REA MCP 调用脚本 `rea3.mjs`），证据截图在 `.work/evidence/`。
+- 分析工具（dex 解析脚本 + REA MCP 调用脚本 `rea3.mjs`）与证据截图原在 `.work/` 下，已随 2026-12-27 清扫清理，盘上不再保留；需要时按 `PROGRESS.md` 历史记录重建。
 - 排障用自测通道：`setprop debug.wxpiclabel.text <文本>` / `.album a,b,c` / `.takeover 0`，进聊天界面即触发（见 `docs/TROUBLESHOOTING.md` 第 7 节）。
 - 设置界面已有：功能页（总开关）+ 发送设置二级页（重复图片计数、清空记录）。
 

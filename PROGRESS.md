@@ -2,6 +2,8 @@
 
 > **一句话**：本仓任务与验收记录，按批次追加。
 
+> 注：正文中 `.work/` 下的临时产物、截图与脚本为历史记录，已在历次清扫中清理；盘上不存在即为此故（2026-12-27 注）。
+
 ## 2026-11-14 · 1.0.0 发布到 LSPosed 模块仓库 + Release 标题口径收回
 
 **需求（用户）**：「发布到lsposed仓库」；随后订正「版本号不要带文字」。
@@ -133,9 +135,9 @@
 
 **验证（MuMu Android 12 / 微信 8.0.80，adb 127.0.0.1:16416）**
 - `build.cmd testDebugUnitTest` 6/6 绿（改前 2 红：`disclaimer_accepted` 还在 ALL_KEYS）
-- 6 张图文 34.79→41.80 = **7.0 s（1.17 s/组）**，`misses=0`，每条文字 `click=true in 9~13ms fast=true`；截图 `.work/run-2.png` 图/字严格交替 + Toast「正在发送 4/6」
-- 批次结束 0.98 s 后自测发文字 `click=true in 9ms`，聊天里无转圈（`.work/after-batch.png`）
-- HUD 自测 `setprop debug.wxpiclabel.hud 12`：Toast 上屏（`.work/hud-e.png`），`dumpsys notification` Toast Queue 单条且文本 1/20→13/20 原地更新；`keep-screen-on/off` 成对出现
+- 6 张图文 34.79→41.80 = **7.0 s（1.17 s/组）**，`misses=0`，每条文字 `click=true in 9~13ms fast=true`；截图 `.work/run-2.png` 图/字严格交替 + Toast「正在发送 4/6」（`.work` 临时件已清理）
+- 批次结束 0.98 s 后自测发文字 `click=true in 9ms`，聊天里无转圈（`.work/after-batch.png`）（`.work` 临时件已清理）
+- HUD 自测 `setprop debug.wxpiclabel.hud 12`：Toast 上屏（`.work/hud-e.png`），`dumpsys notification` Toast Queue 单条且文本 1/20→13/20 原地更新；`keep-screen-on/off` 成对出现（`.work` 临时件已清理）
 - 白名单外会话发 2 张：只有 `not in scope, let wechat send`，无 `repeat:` 行（修复前会白涨 6 次计数）
 - 模块日志：`takeover: done, sent=6 failed=0 misses=0`
 
@@ -144,7 +146,7 @@
 **需求**：微信相册选图页「原图」右边加一个同款开关「文件名」，勾着才补文件名、不勾就微信原生发送；显隐跟随功能总开关与会话白名单；退出相册 / 重启微信不复位。
 
 **踩点（静态 + 运行时双证）**
-- 静态（子代理，`.work/evidence/agent-album-ui.md`）：「原图」不是 CheckBox，是 `RelativeLayout(原图行) [WeImageView 圆点 + TextView "原图"]`，勾选态靠换 `res/raw/radio_checked.svg` ↔ `radio_off_white.svg`；底栏是 `RelativeLayout`，原图行 `CENTER_IN_PARENT`
+- 静态（子代理，`.work/evidence/agent-album-ui.md`）：「原图」不是 CheckBox，是 `RelativeLayout(原图行) [WeImageView 圆点 + TextView "原图"]`，勾选态靠换 `res/raw/radio_checked.svg` ↔ `radio_off_white.svg`；底栏是 `RelativeLayout`，原图行 `CENTER_IN_PARENT`（`.work` 临时件已清理）
 - 运行时（`debug.wxpiclabel.uidump=1` 打视图树）：底栏 `900x72`，原图行 `412,0,487,72`；勾上「原图」后底栏变 `900x140`（「发送后合并展示」行由 GONE 转 INVISIBLE 占位 68px）
 
 **踩的两个坑（都写在 `docs/ALBUM-FILENAME-BUTTON.md`）**
@@ -171,7 +173,7 @@
 **排查（先证伪「代码问题」）**
 - 归一化包名 / 品牌名后全量对比两仓 35 vs 141 个 Kotlin 文件：同名文件 13 个有差异，**全部是品牌串、图标路径、日志文件名、tag**；UI 目录（Screens / Dock / Glass / LiquidPhysics / Widgets / ModuleTab / SettingsTab / AboutTab / PrefState）**0 处逻辑差异**
 - 同一模拟器（1600×900）同脚本实测：debug 包 1331 帧 / legacy janky 70.70%；release 包 1255 帧 / 45.26% —— 两者肉眼都不卡，说明代码路径不是差异源
-- 关键证据：GSAuxiliary 分发包 `.work/GSAuxiliary_57-3.6.0.apk` = **1.59 MB、单 dex**（R8 裁剪过的 release）；本仓此前只有 debug 包（12.2 MB、debuggable）
+- 关键证据：GSAuxiliary 分发包 `.work/GSAuxiliary_57-3.6.0.apk` = **1.59 MB、单 dex**（R8 裁剪过的 release）；本仓此前只有 debug 包（12.2 MB、debuggable）（`.work` 临时件已清理）
 
 **结论**：不是 UI 代码问题，是构建产物问题 —— debug 包 `debuggable=true`，ART 不做 AOT、Compose lambda 未内联，每帧重组 / 绘制完整走一遍；模拟器分辨率低、CPU 富余看不出来，实机高分辨率高刷直接顶穿帧预算。
 
@@ -184,7 +186,7 @@
 **验证**
 - `build.cmd release` → `BUILD SUCCESSFUL in 1m 5s`，APK 1,200,488 B（debug 12,197,748 B）
 - 包内：单 dex、`META-INF/xposed/*` 三个声明文件齐全；dex 里 `WxPicLabelModule` / `SettingsActivity` / `WxPicApp` / `DebugConfigProvider` 均在
-- 模拟器实装：`flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]`（debuggable 消失），设置页渲染正常（截图 `.work/shot-rel-1.png`），`logcat -b crash` 空
+- 模拟器实装：`flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]`（debuggable 消失），设置页渲染正常（截图 `.work/shot-rel-1.png`），`logcat -b crash` 空（`.work` 临时件已清理）
 - `tools/check-docs.py` 15 篇全绿
 
 **待实机确认**：把 `app/build/outputs/apk/release/app-release.apk` 装到真机，左右切页是否已顺（模拟器分辨不出差异）
@@ -192,7 +194,7 @@
 ## 2026-11-06 · 清除 GSAuxiliary 残留 + 目录按五层重整（完成）
 
 - [x] 可达性分析：143 个源文件里 85 个从真实入口（WxPicLabelModule / WxPicApp / SettingsActivity / DebugConfigProvider / LauncherIcon）不可达 —— 全是 GSAuxiliary 的证券业务代码
-- [x] 第一刀：移出 85 个文件 / 22,870 行（.work/purged/ 留底），构建仍绿
+- [x] 第一刀：移出 85 个文件 / 22,870 行（.work/purged/ 留底），构建仍绿（`.work` 临时件已清理）
 - [x] 第二刀：Routing.kt 从「二级 + 三级双层动画」砍到单层，路由只留首页 / 免责声明 / 开源声明；SettingsActivity 去掉宿主拉起「一键配置」的 extra 解析
 - [x] 第三刀：重算可达面，连带清掉 core/zxcopy、QuickConfig*、QuoteModels、ui/ZxCopy*、ui/WatchlistDetail 等 13 个文件 / 3,674 行
 - [x] 包重整：UiSender / RepeatCounter → feature/imglabel/，Reflect → util/（三处包名 + 可见性调整），入口 WxPicLabelModule 留在包根
@@ -201,12 +203,12 @@
 - [x] local.properties.example 改占位符 <REPLACE-ANDROID-SDK-DIR>
 - [x] docs/ARCHITECTURE.md 重写：目录结构 + 分层判据 + 接管链路 + 兜底 + 配置计数 + 自测通道
 - [x] 验收：build.cmd → BUILD SUCCESSFUL；python tools/check-docs.py 10 篇 0 失败；python tools/check-secrets.py 100 文件 0 命中
-- [x] 回滚点：`.work/purged/`（98 个被移出的源文件）；重构前整仓快照目录已在 2026-11-06 文档清理时按「重构前完整快照冗余」删除，重构结论见 `CHANGELOG.md` 与本文件后续批次
+- [x] 回滚点：`.work/purged/`（98 个被移出的源文件）；重构前整仓快照目录已在 2026-11-06 文档清理时按「重构前完整快照冗余」删除，重构结论见 `CHANGELOG.md` 与本文件后续批次（`.work` 临时件已清理）
 - [ ] 入口类仍是单体（约 900 行）：等 feature/imglabel 稳定后再拆 ImgLabelFeature / LabelResolver，拆分口径见 docs/ARCHITECTURE.md
 
 ## 2026-11-05 · 从临时工程落成标准仓（完成）
 
-- [x] 源码从 `DeepseekHarness/.work/wxpiclabel` 迁入本仓根（app、gradle wrapper、构建脚本、Gradle 配置）
+- [x] 源码从 `DeepseekHarness/.work/wxpiclabel` 迁入本仓根（app、gradle wrapper、构建脚本、Gradle 配置）（`.work` 临时件已清理）
 - [x] 丢弃构建缓存与产物：`.gradle`、`.gradle-home`、`.android-home`、`.tmp`、`app/build`、`apkout`、`dist`
 - [x] 文档标准化：`README.md` + `docs/{README,ARCHITECTURE,BUILD,DOC-RULES}.md`，索引同步
 - [x] 仓级文件：`AGENTS.md`（补构建与当前阶段）、`CHANGELOG.md`、`.gitattributes`、`local.properties.example`
@@ -324,13 +326,13 @@
 1. 在 `db0.u#Vj` 里打印 `n0.c(f1.class)` 返回对象的 `getClass().getName()`，拿到相册实际使用的发送实现类，再挂它的 `Oj(f9,String)`
 2. 拿到后按 `图k → 1.5s → 字k → 1.5s → 图k+1` 串行；失败就回落到当前"图先字后 + 间隔"
 
-**分析工具**（已从临时目录搬入仓内）
-- `.work/rea/`：dex 解析（`dexq.py` `q2.py` `q3.py` `callees.py` `whosends.py`）与 REA MCP 调用脚本（`rea3.mjs`，直接 `node rea3.mjs call <tool> <json>`）
-- `.work/evidence/`：关键截图（三种发送形态对照、探针落点）
+**分析工具**（原在 `.work/` 下，已随 2026-12-27 清扫清理，盘上不再保留）
+- `.work/rea/`：dex 解析（`dexq.py` `q2.py` `q3.py` `callees.py` `whosends.py`）与 REA MCP 调用脚本（`rea3.mjs`）——已清理
+- `.work/evidence/`：关键截图（三种发送形态对照、探针落点）——已清理
 
 ## 2026-11-05 · 发送链路真相 + 严格交替实现（待真机发图验证）
 
-**推翻上一轮交接的前提（两路静态逆向，证据在 `.work/evidence/agent-static.md`、`agent-dex-scan.md`）**
+**推翻上一轮交接的前提（两路静态逆向，证据在 `.work/evidence/agent-static.md`、`agent-dex-scan.md`）**（`.work` 临时件已清理）
 - `f1` = `pt.f1`：纯标记接口（0 个方法），全 APK 唯一实现 `xa0.b0`
 - `xa0.b0#Oj(f9,String)` **不是发图**：方法体是 HD 缩略图刷新（`MicroMsg.ImgDownload.MsgImgLoaderFeatureService` / `onMsgImgHdThumbGenerated`），第二参是 source 标签；所以挂它必然零命中
 - `db0.u#Vj(qa0.k)` = `ImgUpload.SendImgPreFeatureService` 的批量准备入口：先 `e()` 把这一批图**全部**入库（逐张 `g9#Zb(f9)`），循环里只是逐张刷缩略图 —— 「图先全部落地」的根因在此
@@ -444,13 +446,13 @@
 
 **验证**
 - `build.cmd` BUILD SUCCESSFUL，APK 11.8 MB（含 Compose/Miuix）
-- 模拟器实装并打开 `.ui.SettingsActivity`：标题 WxPicLabel、「已激活 / LSPosed 2.2.1 / API 102」卡片、模块版本 v0.2.0(2)、使用前须知弹层、底部「设置/关于」Dock —— 截图 `.work/evidence/s-ui2.png`
+- 模拟器实装并打开 `.ui.SettingsActivity`：标题 WxPicLabel、「已激活 / LSPosed 2.2.1 / API 102」卡片、模块版本 v0.2.0(2)、使用前须知弹层、底部「设置/关于」Dock —— 截图 `.work/evidence/s-ui2.png`（`.work` 临时件已清理）
 
 **功能页已换成只有本模块的功能（2026-11-06 00:33 实机验证）**
 - `ui/FeatureCatalog.kt` 的 `FEATURE_CATALOG` 从 A 仓 19 条证券功能裁成 1 条：`id=img_label`、分组「发送」、标题「发送图片文件名」、副标题「相册选图发送后，按选图顺序在每张图后补一条文件名」、`enableKey=ConfigKeys.IMG_LABEL`、默认开
 - `core/ConfigKeys.kt` 新增 `IMG_LABEL = "feature_img_label"` / `DEFAULT_IMG_LABEL = true`，并登记进 `FEATURE_KEYS` 与 `SNAPSHOT_KEYS`（漏 `SNAPSHOT_KEYS` 会静默失效）
 - `res/values/strings.xml` + `values-en/strings.xml` 补 `category_img_label` / `feature_img_label_switch` / `feature_img_label_summary`
-- 实机：功能页只剩这一条（截图 `.work/evidence/s-ui-feature.png`），开关默认开
+- 实机：功能页只剩这一条（截图 `.work/evidence/s-ui-feature.png`），开关默认开（`.work` 临时件已清理）
 
 **仍未剔除的 A 仓残留（下一批）**
 - `feature/` 下 18 个证券功能包（aistare/dock/filter/home/ipoclean/market/navbar/stgfilter/stgsnap/stockbar/strategyquote/strategyselect/uiclean/watchlist/zxcopy）与对应 `ui/` 二级页（QuickConfig*/ZxCopy*/Watchlist/StrategyQuote/AiStare*）、`strings.xml` 里 41 条证券文案
@@ -544,7 +546,7 @@
 
 **需求（用户）**：「进行相关问题的优化」——承接只读诊断结论「发完图片上滑 / 使用微信会卡，且功能总开关出厂默认关闭也卡」。
 
-**行为等价证明**：`.work/perf-opt-lead.md` §2 的 E1–E16 矩阵先落盘再动源码；关键不变式 = 1200L 首延迟 / 700L 自续节拍不变、`flushFallback()` 仍读主线程 DecorView、6 个 `check*` 顺序逐字不变、`pushRecords` 仍 synchronized、`recordsDirty` 退避 `Math.min(60_000L, 5_000L * (1L + recordsFailures))` 不变、不新增 `featureEnabled()` 闸门（清空记录 / 编辑 / 刷新令牌 / 自测通道须在功能关时仍可用）、`CFG_TTL_MS = 3000L` 不动、`FriendBridgeProvider.kt:110/:129` 跨进程 `.commit()` 保留。
+**行为等价证明**：`.work/perf-opt-lead.md` §2 的 E1–E16 矩阵先落盘再动源码；关键不变式 = 1200L 首延迟 / 700L 自续节拍不变、`flushFallback()` 仍读主线程 DecorView、6 个 `check*` 顺序逐字不变、`pushRecords` 仍 synchronized、`recordsDirty` 退避 `Math.min(60_000L, 5_000L * (1L + recordsFailures))` 不变、不新增 `featureEnabled()` 闸门（清空记录 / 编辑 / 刷新令牌 / 自测通道须在功能关时仍可用）、`CFG_TTL_MS = 3000L` 不动、`FriendBridgeProvider.kt:110/:129` 跨进程 `.commit()` 保留。（`.work` 临时件已清理）
 
 **改动（7 个文件 / 321 insertions / 68 deletions）**
 - `app/src/main/java/io/github/MVennn/WxPicLabel/WxPicLabelModule.java`（106/19）：`startFallbackPoller()` 改跑 `HandlerThread("wxpiclabel-poller")` + `pollerStarted.compareAndSet(false, true)`；有 `pendingDrafts` 才 `main.post` 回主线程并用 `AtomicBoolean flushPending` CAS + `AtomicReference<Throwable> flushError` + `CountDownLatch.await(1500L, TimeUnit.MILLISECONDS)` 有界合并，异常搬回 worker 记 `log("fallback: flush failed: " + err)` 后自续；`runChecks()` 保持 6 个 check 顺序；`pushRecords` 拆 hop 包装 + `synchronized doPushRecords`，`retryRecordsPush()` 直接 `doPushRecords("retry")`；`isImage` 按 `ConcurrentHashMap<Class<?>, Method[]>` 缓存（空数组=查过无 `getType`），`prop()` 缓存 `SystemProperties.get(String)` 的 Method。
@@ -559,10 +561,10 @@
 2. opt-ui 首版「算完一次 dx 就 `removeOnGlobalLayoutListener`」与 `WxPicLabelModule.java:828-847` 的调用链不符（`inject()` 在相册生命周期只跑 1~6 次、都在打开后约 2.3s 内）→ 退回后收敛为常驻唯一监听 + 每次布局重算 dx + 默认零分配。
 
 **验收**
-- 三路子代理 `opt-io` / `opt-ui` / `opt-reflect` 全 inactive；self-report 未当结论，主线用 `glob` + `read` 行数/字节 + 逐字复现源码锚点 + `git status` 验收。四份分片报告 + `.work/perf-opt-full.diff`（634 行 / 32729 B）。
+- 三路子代理 `opt-io` / `opt-ui` / `opt-reflect` 全 inactive；self-report 未当结论，主线用 `glob` + `read` 行数/字节 + 逐字复现源码锚点 + `git status` 验收。四份分片报告 + `.work/perf-opt-full.diff`（634 行 / 32729 B）。（`.work` 临时件已清理）
 - 静态复核：`main.postDelayed(this, 700L)` 0 / `worker.postDelayed(this, 700L)` 1（:975）/ `postDelayed(poll, 1200L)` 1（:978）；`RepeatCounter.java` `commit` 0 / `apply` 9；`FriendBridgeProvider.kt:110/:129` 仍 `commit()`；`AlbumMemoryToggle.java` `removeOnGlobalLayoutListener` 0 / `addOnGlobalLayoutListener` 1（:191）/ `invalidateSelf();` 1（:456）。
 - `git -C WxPicLabe diff --check` → `EXIT=0`；`python tools\check-docs.py` → `EXIT=0`「扫描 20 篇文档, 索引完整, 无断链, 无孤儿」；`python tools\check-secrets.py` → `EXIT=0`「扫描 127 个文件, 命中 0 处」。
-- `build.cmd` 默认 release 两次实跑：`BUILD SUCCESSFUL in 1m 10s`（48 tasks: 31 executed / 15 from cache / 2 up-to-date）、增量 `BUILD SUCCESSFUL in 47s`（48 tasks: 10 executed / 38 up-to-date），`BUILD_EXIT=0`；`app/build/outputs/apk/release/app-release.apk` 两次均 `1435544 B`（1.37 MB）。完整日志 `.work/perf-opt-build.log`。
+- `build.cmd` 默认 release 两次实跑：`BUILD SUCCESSFUL in 1m 10s`（48 tasks: 31 executed / 15 from cache / 2 up-to-date）、增量 `BUILD SUCCESSFUL in 47s`（48 tasks: 10 executed / 38 up-to-date），`BUILD_EXIT=0`；`app/build/outputs/apk/release/app-release.apk` 两次均 `1435544 B`（1.37 MB）。完整日志 `.work/perf-opt-build.log`。（`.work` 临时件已清理）
 - `util/Reflect.java` 分片单跑 `javac --release 17` `JAVAC_EXIT=0`、纯 JDK 行为探针 `pass=27 fail=0`、8 线程×1000 次 `errors=0`。
 - 构建告警（非本轮引入）：`WARNING: R8: An error occurred when parsing kotlin metadata`（Kotlin 新于该 R8）、`AlbumMemoryToggle.java 使用或覆盖了已过时的 API`。
 - 真机帧耗时 `[待补: 真机帧耗时实测]`：验收命令 `adb shell dumpsys gfxinfo com.tencent.mm framestats` 与 `StrictMode.setThreadPolicy(new ThreadPolicy.Builder().detectDiskWrites().detectDiskReads().penaltyLog().build())`。
@@ -577,11 +579,11 @@
 
 **版本口径（三路独立复核一致）**：`versionCode 12` / `versionName "0.8.2"` / tag `12-0.8.2` / Release 标题 `v0.8.2` / 资产 `WxPicLabel_12-0.8.2.apk` / CHANGELOG 段 `## [0.8.2] - 2026-11-13`。依据 `docs/VERSIONING.md:9`（PATCH=修缺陷/内部重构）、`:20`、`:32`；实仓 9 个 tag 全为 `{versionCode}-{versionName}` 无 `v` 前缀。`README.md:11` 是动态徽章、docs 与 ISSUE_TEMPLATE 零写死版本号需改。
 
-**三路只读分片（self-report 未当结论，主线 glob + read + 独立复现验收）**：`.work/release-version.md` 243 行（版本口径与历史 tag）、`.work/release-ci.md` 157 行（remote 只有 origin、`ci.yml:6-8` 只有 pull_request / workflow_dispatch，push 与 tag 都跑 0 job，必须手动 `gh workflow run`）、`.work/release-clean.md` 256 行（微扫档：5 个空/重复 `.work` 边车清理、11 个 `perf-*` 与 4 个 APK 全保留）。
+**三路只读分片（self-report 未当结论，主线 glob + read + 独立复现验收）**：`.work/release-version.md` 243 行（版本口径与历史 tag）、`.work/release-ci.md` 157 行（remote 只有 origin、`ci.yml:6-8` 只有 pull_request / workflow_dispatch，push 与 tag 都跑 0 job，必须手动 `gh workflow run`）、`.work/release-clean.md` 256 行（微扫档：5 个空/重复 `.work` 边车清理、11 个 `perf-*` 与 4 个 APK 全保留）。（`.work` 临时件已清理）
 
-**本地验收（已实测）**：`build.cmd` 默认 release 重编 `BUILD SUCCESSFUL in 1m 10s`、`48 actionable tasks: 18 executed, 30 up-to-date`、`BUILD_EXIT=0`；APK `1435544 B`，`aapt2 dump badging` 回读 `versionCode='12' versionName='0.8.2'`；`tools\check-docs.py` → `EXIT=0`「扫描 20 篇文档, 索引完整, 无断链, 无孤儿」；`tools\check-secrets.py` → `EXIT=0`「扫描 130 个文件, 命中 0 处」；`git diff --check` → `EXIT=0`。Release 正文 `.work/release-body-0.8.2.md` 25 行 / 2558 B 按三段结构（加粗一句话 / Issues 入口 / `## 本版内容`）落盘。
+**本地验收（已实测）**：`build.cmd` 默认 release 重编 `BUILD SUCCESSFUL in 1m 10s`、`48 actionable tasks: 18 executed, 30 up-to-date`、`BUILD_EXIT=0`；APK `1435544 B`，`aapt2 dump badging` 回读 `versionCode='12' versionName='0.8.2'`；`tools\check-docs.py` → `EXIT=0`「扫描 20 篇文档, 索引完整, 无断链, 无孤儿」；`tools\check-secrets.py` → `EXIT=0`「扫描 130 个文件, 命中 0 处」；`git diff --check` → `EXIT=0`。Release 正文 `.work/release-body-0.8.2.md` 25 行 / 2558 B 按三段结构（加粗一句话 / Issues 入口 / `## 本版内容`）落盘。（`.work` 临时件已清理）
 
-**远端动作**：本轮由「收尾」口令授权执行 `git push origin main` + `git push origin 12-0.8.2` + `gh release create 12-0.8.2 --title "v0.8.2" --notes-file .work/release-body-0.8.2.md --verify-tag`，再手动 `gh workflow run ci.yml --ref main` 并 `gh run watch --exit-status` 确认 gates / build 两 job 绿；实测结果以最终答复与远端 Release/CI 页面为准。
+**远端动作**：本轮由「收尾」口令授权执行 `git push origin main` + `git push origin 12-0.8.2` + `gh release create 12-0.8.2 --title "v0.8.2" --notes-file .work/release-body-0.8.2.md --verify-tag`，再手动 `gh workflow run ci.yml --ref main` 并 `gh run watch --exit-status` 确认 gates / build 两 job 绿；实测结果以最终答复与远端 Release/CI 页面为准。（`.work` 临时件已清理）
 
 **收尾**：全仓 `*.dshclaim` 孤儿占位按 JSON tag 核归属后清零（本会话 + 三路已结束分片），`claim_status`「当前没有登记的会话」；`.work/` 报告 / diff / 日志 / bak / APK 全部保留，`.gitignore:38` 覆盖不入库；真机帧耗时 `[待补: 真机帧耗时实测]`。
 
@@ -599,16 +601,16 @@
 - `app/build.gradle.kts:27-28`：`versionCode 12 → 13`、`versionName "0.8.2" → "1.0.0"`
 - `CHANGELOG.md:5`：新增 `## [1.0.0] - 2026-11-14` 段头，本轮 11 条改动（热路径台账、接管批次 CAS、拦截线程、丢文件名、钩子健壮性、兜底队列串批、通配规则、桥协议 + `/status`、记录页 LazyColumn、帧路径分配、日志导出并发）原样归入，一条没改
 - `docs/VERSIONING.md:21-28`：Release 标题口径订正（表格行 + 两段说明）
-- `.work/release-body-1.0.0.md`：Release 正文按三段固定结构（加粗一句话 / Issues 入口 / `## 本版内容` 四分区：发送·稳定性 / 桥协议·诊断 / 界面 / 文档）
+- `.work/release-body-1.0.0.md`：Release 正文按三段固定结构（加粗一句话 / Issues 入口 / `## 本版内容` 四分区：发送·稳定性 / 桥协议·诊断 / 界面 / 文档）（`.work` 临时件已清理）
 
 **验收（实测）**
-- `build.cmd release` → `BUILD SUCCESSFUL in 59s`、`48 actionable tasks: 19 executed, 29 up-to-date`、`BUILD_EXIT=0`（日志 `.work/release-1.0.0-build.log`）
+- `build.cmd release` → `BUILD SUCCESSFUL in 59s`、`48 actionable tasks: 19 executed, 29 up-to-date`、`BUILD_EXIT=0`（日志 `.work/release-1.0.0-build.log`）（`.work` 临时件已清理）
 - APK `1,485,004 B`，`aapt2 dump badging` 回读 `versionCode='13' versionName='1.0.0'`（体积比 0.8.2 的 1,435,544 B 大 49,460 B，本轮新增 `BridgeProtocol` 与 `/status` 探针）
 - `python tools/check-docs.py` → exit 0「扫描 20 篇文档, 索引完整, 无断链, 无孤儿」；`python tools/check-secrets.py` → exit 0「扫描 130 个文件, 命中 0 处」；`git diff --check` → exit 0
 - `:app:testReleaseUnitTest` → `BUILD SUCCESSFUL in 48s`、`TEST_EXIT=0`，48 项全过（BridgeProtocolTest 3 / ConfigKeysTest 6 / RenameRulesTest 14 / RepeatWindowTest 11 / TextFilterTest 14，failures=0 errors=0）
 - **同一份源码两次构建体积完全相同（1,485,004 B）但 sha256 不同**：`build.cmd` 先跑 `:app:assembleRelease` 再跑传入的任务，跑单测那一轮把 APK 重打了一遍，`BuildConfig.BUILD_TIME`（配置期算的 `yyyy-MM-dd HH:mm`，字符串等长）变了 → 字节变。以**最后一次**构建产物为准，见 `docs/PITFALLS.md` §22/§26
 - 最终 sha256 `40556708392E79D9F5954F9DB1E1D38D53E8FFDB6E2907806044589CDCA0FBAF`（构建 job `completed` 且 `LastWriteTime` 稳定后才算），`dist/WxPicLabel_13-1.0.0.apk` 副本同值
 
-**远端动作（已执行）**：`git tag 13-1.0.0` → `git push origin main`（`f238867..2b66718`）→ `git push origin 13-1.0.0` → `gh release create 13-1.0.0 --title "v1.0.0 · 功能重构升级" --notes-file .work/release-body-1.0.0.md --verify-tag dist/WxPicLabel_13-1.0.0.apk`，两处 push `EXIT=0`、`REL_EXIT=0`。GitHub 侧资产 digest `sha256:40556708392e79d9f5954f9db1e1d38d53e8ffdb6e2907806044589cdca0fbaf`、`size=1485004`，与本地 `Get-FileHash` 逐字节一致（以 GitHub digest 为准回写）。Release：<https://github.com/MVennn/WxPicLabe/releases/tag/13-1.0.0>
+**远端动作（已执行）**：`git tag 13-1.0.0` → `git push origin main`（`f238867..2b66718`）→ `git push origin 13-1.0.0` → `gh release create 13-1.0.0 --title "v1.0.0 · 功能重构升级" --notes-file .work/release-body-1.0.0.md --verify-tag dist/WxPicLabel_13-1.0.0.apk`，两处 push `EXIT=0`、`REL_EXIT=0`。GitHub 侧资产 digest `sha256:40556708392e79d9f5954f9db1e1d38d53e8ffdb6e2907806044589cdca0fbaf`、`size=1485004`，与本地 `Get-FileHash` 逐字节一致（以 GitHub digest 为准回写）。Release：<https://github.com/MVennn/WxPicLabe/releases/tag/13-1.0.0>（`.work` 临时件已清理）
 
 [[TASK_ALL_DONE]]
